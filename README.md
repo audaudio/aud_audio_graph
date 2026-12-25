@@ -435,6 +435,7 @@ print(graph.loadOf(id)?.message);                        // why it failed, what 
 graph.cancelLoad(id);                                    // false once it ended
 graph.waitLoads(timeout: const Duration(seconds: 5));    // blocks: tests and offline renders
 graph.sendMessage(sampler, AudOscMessage('/num_regions'));
+graph.sendMessage(node, AudOscMessage('/x', [const AudOscInt64(5)])); // 64 bits, not 32
 graph.messages.listen((m) => print(m.arguments));        // AudNodeMessage: the node's answers
 print(graph.stats.messagesDropped);                      // answers beyond the limits or the queue
 graph.cacheBudget = 128 << 20;                           // of the process
