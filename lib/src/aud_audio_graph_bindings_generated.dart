@@ -707,6 +707,24 @@ external int aud_graph_take_notifications(
   int capacity,
 );
 
+/// [control, one reader] Reads the levels of `channel` of a tap and starts
+/// its peak again: no peak between two calls is lost, two readers take the
+/// peaks from each other.
+@ffi.Native<
+  ffi.Int32 Function(
+    ffi.Pointer<AudGraph>,
+    ffi.Int32,
+    ffi.Uint32,
+    ffi.Pointer<AudTapLevels>,
+  )
+>()
+external int aud_graph_tap_levels(
+  ffi.Pointer<AudGraph> graph,
+  int node,
+  int channel,
+  ffi.Pointer<AudTapLevels> out,
+);
+
 /// [control] The peak and root mean square of the last block a tap saw.
 @ffi.Native<
   ffi.Int32 Function(
@@ -1175,6 +1193,10 @@ const int AUD_SOURCE_LATENCY_BIN_NS = 250000;
 const int AUD_SOURCE_TIMING_FIXED = 0;
 
 const int AUD_SOURCE_TIMING_IMMEDIATE = 1;
+
+const int AUD_TAP_PARAM_HOLD = 0;
+
+const int AUD_TAP_PARAM_LIMIT = 1;
 
 const int AUD_TIMING_OFFLINE = 2;
 
@@ -2289,4 +2311,44 @@ final class AudOfflineRequest extends ffi.Struct {
     ..ref.outputs = outputs
     ..ref.start_sample_position = start_sample_position
     ..ref.start_host_time_ns = start_host_time_ns;
+}
+
+/// The levels of one channel of a tap, linear: 1 is 0 dBFS.
+final class AudTapLevels extends ffi.Struct {
+  @ffi.Uint32()
+  external int struct_size;
+
+  /// The highest absolute sample since the last call for the channel; 0
+  /// when no block came in between.
+  @ffi.Float()
+  external double peak;
+
+  /// The root mean square of the last 300 ms, silence before the tap was
+  /// prepared included; it moves every 10 ms.
+  @ffi.Float()
+  external double rms;
+
+  /// The highest absolute sample, held for AUD_TAP_PARAM_HOLD, then falling
+  /// by 20 dB per second until a sample is higher.
+  @ffi.Float()
+  external double held;
+
+  /// The samples at or above AUD_TAP_PARAM_LIMIT since the tap was prepared
+  /// or took the message "/clear", which also drops the held peak.
+  @ffi.Uint64()
+  external int clipped;
+
+  static ffi.Pointer<AudTapLevels> $allocate(
+    ffi.Allocator $allocator, {
+    required int struct_size,
+    required double peak,
+    required double rms,
+    required double held,
+    required int clipped,
+  }) => $allocator<AudTapLevels>()
+    ..ref.struct_size = struct_size
+    ..ref.peak = peak
+    ..ref.rms = rms
+    ..ref.held = held
+    ..ref.clipped = clipped;
 }

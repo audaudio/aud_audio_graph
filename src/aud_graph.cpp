@@ -2013,6 +2013,17 @@ AUD_EXPORT int32_t aud_graph_tap_meter(AudGraph* graph, int32_t node,
   return tap->meter(channel, peak, rms);
 }
 
+AUD_EXPORT int32_t aud_graph_tap_levels(AudGraph* graph, int32_t node,
+                                        uint32_t channel, AudTapLevels* out) {
+  int32_t error = AUD_OK;
+  Tap* tap = tapOf(graph, node, &error);
+  if (tap == nullptr) return error;
+  if (out == nullptr || out->struct_size < sizeof(AudTapLevels)) {
+    return AUD_ERROR_INVALID_ARGUMENT;
+  }
+  return tap->levels(channel, out);
+}
+
 AUD_EXPORT int32_t aud_graph_get_stats(AudGraph* graph, AudGraphStats* stats) {
   if (graph == nullptr || stats == nullptr ||
       stats->struct_size < sizeof(AudGraphStats)) {

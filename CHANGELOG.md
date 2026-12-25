@@ -5,8 +5,11 @@
 ### Changed
 
 - Make the tap an ordinary node
+- Give the tap levels that miss nothing
 
-The engine renders aud.graph.tap through its vtable like every other node; its calls and its numbers stay as they are
+aud_graph_tap_levels and AudGraph.tapLevels read the highest peak since the last call, the average over 300 ms, a held peak and the number of clipped samples
+The parameters hold and limit and the message /clear of aud.graph.tap
+Add AudTap and AudTapLevels
 
 ## 1.1.0 - 2026-12-25
 

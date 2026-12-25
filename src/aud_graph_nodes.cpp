@@ -519,6 +519,18 @@ const AudBusDescriptor kTapOutputs[] = {
      1, kMaxChannels, 2},
 };
 
+const AudEventPortDescriptor kTapEventInputs[] = {
+    {sizeof(AudEventPortDescriptor), "events", "Events",
+     AUD_EVENT_PORT_CONTROL, 0},
+};
+
+const AudParamDescriptor kTapParams[] = {
+    {sizeof(AudParamDescriptor), "hold", "Hold", "s", 0.0f, 10.0f,
+     kDefaultTapHold, 0, 0, 0},
+    {sizeof(AudParamDescriptor), "limit", "Limit", "dBFS", -20.0f, 0.0f, 0.0f,
+     0, 0, 0},
+};
+
 const AudNodeVTable kTapVTable = AudNodeVTableFor<Tap>::vtable();
 
 const AudNodeDescriptor kTapDescriptor = {
@@ -529,19 +541,19 @@ const AudNodeDescriptor kTapDescriptor = {
     AUD_GRAPH_TAP_TYPE_ID,
     "Tap",
     "Audanika",
-    AUD_NODE_CAP_VARIABLE_BLOCK,
+    AUD_NODE_CAP_VARIABLE_BLOCK | AUD_NODE_CAP_EVENTS | AUD_NODE_CAP_MESSAGES,
     0,
     1,
     1,
     kTapInputs,
     kTapOutputs,
+    1,
     0,
-    0,
+    kTapEventInputs,
     nullptr,
-    nullptr,
+    2,
     0,
-    0,
-    nullptr,
+    kTapParams,
     nullptr,
     &kTapVTable,
 };

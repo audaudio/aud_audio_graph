@@ -100,6 +100,10 @@ void main() {
           bindings.aud_graph_tap_meter(nullptr, 1, 0, nullptr, nullptr),
           lessThan(0),
         );
+        expect(
+          bindings.aud_graph_tap_levels(nullptr, 1, 0, nullptr),
+          lessThan(0),
+        );
         expect(bindings.aud_graph_get_stats(nullptr, stats), lessThan(0));
         bindings.aud_graph_reset_stats(nullptr);
         bindings.aud_graph_destroy(nullptr);

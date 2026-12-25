@@ -32,6 +32,7 @@ import 'aud_graph_timing.dart';
 import 'aud_graph_transport_state.dart';
 import 'aud_load.dart';
 import 'aud_node_message.dart';
+import 'aud_tap_levels.dart';
 
 // #############################################################################
 /// The audio graph engine (ticket 19, S2): persistent node instances
@@ -1110,6 +1111,45 @@ class AudGraphFfi implements AudGraph {
     } finally {
       calloc.free(values);
     }
+  }
+
+  /// The levels of [tap], one entry per channel: the highest peak since the
+  /// last call, the average, the held peak and the clipped samples. The
+  /// call starts the peaks again, so a tap has one reader: two of them take
+  /// the peaks from each other. `AudTap` names the parameters and the
+  /// message that go with it.
+  @override
+  List<AudTapLevels> tapLevels(AudNode tap) {
+    // A node without an input is no tap, as the call for channel 0 tells.
+    final channels = tap.inputChannels.firstOrNull ?? 1;
+    final native = calloc<bindings.AudTapLevels>();
+    try {
+      native.ref.struct_size = sizeOf<bindings.AudTapLevels>();
+      return [
+        for (var channel = 0; channel < channels; channel++)
+          _tapLevels(tap, channel, native),
+      ];
+    } finally {
+      calloc.free(native);
+    }
+  }
+
+  AudTapLevels _tapLevels(
+    AudNode tap,
+    int channel,
+    Pointer<bindings.AudTapLevels> native,
+  ) {
+    AudGraphException.check(
+      bindings.aud_graph_tap_levels(_pointer, tap.handle, channel, native),
+      'read the levels of ${tap.name}',
+    );
+    return AudTapLevels(
+      channel: channel,
+      peak: native.ref.peak,
+      rms: native.ref.rms,
+      held: native.ref.held,
+      clipped: native.ref.clipped,
+    );
   }
 
   /// A snapshot of the counters.

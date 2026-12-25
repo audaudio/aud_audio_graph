@@ -5,9 +5,12 @@
 // found in the LICENSE file in the root of this package.
 
 // The node aud.graph.tap: it passes its audio through and shows it to the
-// control thread. The audio thread writes, the control thread reads
-// through the calls of the engine (aud_graph_tap_read,
-// aud_graph_tap_meter); neither waits for the other.
+// control thread - the recent samples, the level of the last block, and
+// levels that miss nothing between two readings: the highest peak, an
+// average, a held peak and the number of clipped samples. The audio thread
+// writes, the control thread reads through the calls of the engine
+// (aud_graph_tap_read, aud_graph_tap_meter, aud_graph_tap_levels); neither
+// waits for the other.
 
 #ifndef AUD_GRAPH_TAP_HPP
 #define AUD_GRAPH_TAP_HPP
@@ -28,14 +31,29 @@ namespace aud {
 // The least frames a tap keeps: 8192 are 170 ms at 48 kHz, enough for a
 // scope that reads once per frame of the UI.
 constexpr uint32_t kMinTapRingFrames = 8192;
+// The window of the average: 30 sums of 10 ms each.
+constexpr uint32_t kTapWindowSums = 30;
+constexpr double kTapSumSeconds = 0.01;
+// How long a held peak stays, and how fast it falls afterwards.
+constexpr float kDefaultTapHold = 1.5f;
+constexpr double kTapFallDbPerSecond = 20.0;
+// A falling peak below this is silence: -120 dBFS.
+constexpr double kTapSilence = 1e-6;
 
 class Tap : public AudNodeBase {
  public:
-  Tap(const AudNodeDescriptor*, const AudHostApi*) : AudNodeBase(0) {}
+  Tap(const AudNodeDescriptor*, const AudHostApi*) : AudNodeBase(2) {
+    setParam(AUD_TAP_PARAM_HOLD, kDefaultTapHold);
+    setParam(AUD_TAP_PARAM_LIMIT, 0.0f);
+  }
 
   // [control] Sizes the ring and forgets what the tap saw.
   int32_t prepare(const AudPrepareInfo& info) override {
     AudNodeBase::prepare(info);
+    sumFrames_ = std::max(
+        1u, static_cast<uint32_t>(std::lround(info.sample_rate *
+                                              kTapSumSeconds)));
+    fall_ = std::pow(10.0, -kTapFallDbPerSecond / 20.0 / info.sample_rate);
     channels_ = info.num_input_buses < 1 ? 0 : info.input_channels[0];
     ringFrames_ = std::max(info.max_frames * 2, kMinTapRingFrames);
     const size_t samples = static_cast<size_t>(ringFrames_) * channels_;
@@ -91,6 +109,17 @@ class Tap : public AudNodeBase {
     return AUD_OK;
   }
 
+  // [control] The levels since the last call; starts the peak again.
+  int32_t levels(uint32_t channel, AudTapLevels* out) {
+    if (channel >= channels_) return AUD_ERROR_INVALID_ARGUMENT;
+    Meter& meter = meters_[channel];
+    out->peak = meter.unreadPeak.exchange(0.0f, std::memory_order_acq_rel);
+    out->rms = meter.windowRms.load(std::memory_order_acquire);
+    out->held = meter.heldPeak.load(std::memory_order_acquire);
+    out->clipped = meter.clipped.load(std::memory_order_acquire);
+    return AUD_OK;
+  }
+
  protected:
   void renderRange(const AudProcessContext& context, uint32_t offset,
                    uint32_t frames) override {
@@ -99,6 +128,7 @@ class Tap : public AudNodeBase {
     if (context.num_output_buses > 0) {
       passThrough(in, context.outputs[0], offset, frames);
     }
+    const MeterSettings settings = meterSettings();
     const uint32_t start = writePos_.load(std::memory_order_relaxed);
     for (uint32_t c = 0; c < channels_ && c < in.num_channels; ++c) {
       const float* source = in.channels[c] + offset;
@@ -108,36 +138,70 @@ class Tap : public AudNodeBase {
         ring[position].store(source[i], std::memory_order_relaxed);
         position = position + 1 == ringFrames_ ? 0 : position + 1;
       }
-      meters_[c].add(source, frames);
+      meters_[c].add(source, frames, settings);
     }
     writePos_.store((start + frames) % ringFrames_, std::memory_order_relaxed);
   }
 
+  void handleEvent(const AudEvent& event) override {
+    const AudMessage* message = aud_event_message(&event);
+    if (message == nullptr || std::strcmp(message->path, "/clear") != 0) return;
+    for (uint32_t c = 0; c < channels_; ++c) meters_[c].clear();
+  }
+
  private:
-  // What the tap knows about the level of one channel.
+  // What the meters of all channels share for a range of frames.
+  struct MeterSettings {
+    uint32_t sumFrames;   // frames of one sum of the window
+    uint32_t holdFrames;  // frames a held peak stays
+    double fall;          // factor per frame of a falling peak
+    float limit;          // linear
+  };
+
+  // What the tap knows about the level of one channel. The plain fields
+  // belong to the audio thread, which publishes the atomics at the end of
+  // a block. Every number but the two of the last block depends on the
+  // samples alone, not on the blocks they come in.
   struct Meter {
-    // Audio thread: the block so far.
+    // The block so far.
     float blockPeak = 0;
     double blockSum = 0;
-    // Audio thread writes, control thread reads.
+    // The window of the average.
+    double sums[kTapWindowSums] = {};
+    uint32_t nextSum = 0;
+    double openSum = 0;
+    uint32_t openFrames = 0;
+    double average = 0;
+    // The held peak.
+    double holding = 0;
+    uint32_t holdLeft = 0;
+    uint64_t overs = 0;
+    // For the control thread.
     std::atomic<float> peak{0};
     std::atomic<float> rms{0};
+    std::atomic<float> unreadPeak{0};
+    std::atomic<float> windowRms{0};
+    std::atomic<float> heldPeak{0};
+    std::atomic<uint64_t> clipped{0};
 
     void beginBlock() {
       blockPeak = 0;
       blockSum = 0;
     }
 
-    void add(const float* source, uint32_t frames) {
-      float highest = blockPeak;
-      double sum = blockSum;
-      for (uint32_t i = 0; i < frames; ++i) {
-        const float v = source[i];
-        highest = std::max(highest, std::fabs(v));
-        sum += static_cast<double>(v) * v;
+    void add(const float* source, uint32_t frames,
+             const MeterSettings& settings) {
+      uint32_t done = 0;
+      while (done < frames) {
+        const uint32_t count =
+            std::min(frames - done, settings.sumFrames - openFrames);
+        const double sum = addPeaks(source + done, count, settings);
+        blockSum += sum;
+        openSum += sum;
+        openFrames += count;
+        done += count;
+        if (openFrames == settings.sumFrames) closeSum(settings.sumFrames);
       }
-      blockPeak = highest;
-      blockSum = sum;
     }
 
     void endBlock(uint32_t frames) {
@@ -146,8 +210,73 @@ class Tap : public AudNodeBase {
                     ? 0.0f
                     : static_cast<float>(std::sqrt(blockSum / frames)),
                 std::memory_order_relaxed);
+      // The reader swaps the peak with 0. When it does so between the two
+      // steps here, it took a peak at least as high as this block's, or
+      // the store hands this one to the next read: none is lost.
+      if (blockPeak > unreadPeak.load(std::memory_order_acquire)) {
+        unreadPeak.store(blockPeak, std::memory_order_release);
+      }
+      windowRms.store(static_cast<float>(average), std::memory_order_release);
+      heldPeak.store(static_cast<float>(holding), std::memory_order_release);
+      clipped.store(overs, std::memory_order_release);
+    }
+
+    void clear() {
+      holding = 0;
+      holdLeft = 0;
+      overs = 0;
+    }
+
+   private:
+    // Follows the peaks of a run of samples; returns the sum of their
+    // squares.
+    double addPeaks(const float* source, uint32_t frames,
+                    const MeterSettings& settings) {
+      float highest = blockPeak;
+      double sum = 0;
+      for (uint32_t i = 0; i < frames; ++i) {
+        const float level = std::fabs(source[i]);
+        highest = std::max(highest, level);
+        sum += static_cast<double>(level) * level;
+        if (level >= settings.limit) overs += 1;
+        if (holdLeft == 0) holding *= settings.fall;
+        if (level >= holding) {
+          holding = level;
+          holdLeft = settings.holdFrames;
+        } else if (holdLeft > 0) {
+          holdLeft -= 1;
+        }
+      }
+      blockPeak = highest;
+      return sum;
+    }
+
+    // Closes a sum of the window and takes the average of all of them; a
+    // falling peak ends here once it is silence.
+    void closeSum(uint32_t sumFrames) {
+      if (holding < kTapSilence) holding = 0;
+      sums[nextSum] = openSum;
+      nextSum = nextSum + 1 == kTapWindowSums ? 0 : nextSum + 1;
+      openSum = 0;
+      openFrames = 0;
+      double total = 0;
+      for (const double sum : sums) total += sum;
+      average = std::sqrt(total / (static_cast<double>(sumFrames) *
+                                   kTapWindowSums));
     }
   };
+
+  MeterSettings meterSettings() {
+    const float limit = param(AUD_TAP_PARAM_LIMIT);
+    if (limit != limitDb_) {
+      limitDb_ = limit;
+      limit_ = std::pow(10.0f, limit / 20.0f);
+    }
+    return {sumFrames_,
+            static_cast<uint32_t>(std::lround(
+                std::max(0.0f, param(AUD_TAP_PARAM_HOLD)) * sampleRate())),
+            fall_, limit_};
+  }
 
   // Copies the input to the output; a channel the input lacks is silent.
   static void passThrough(const AudAudioBus& in, const AudAudioBus& out,
@@ -168,6 +297,10 @@ class Tap : public AudNodeBase {
 
   uint32_t channels_ = 0;
   uint32_t ringFrames_ = 0;
+  uint32_t sumFrames_ = 1;
+  double fall_ = 1;
+  float limitDb_ = 0;
+  float limit_ = 1;  // limitDb_ as a level
   // The ring and its write position are relaxed atomics: the control
   // thread reads them while the realtime thread writes, the generation (a
   // seqlock) tells a torn read apart; plain floats there were a data race.
