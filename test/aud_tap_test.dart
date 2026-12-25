@@ -13,6 +13,8 @@ void main() {
       expect(AudTap.typeId, 'aud.graph.tap');
       expect(AudTap.hold, 'hold');
       expect(AudTap.limit, 'limit');
+      expect(AudTap.interval, 'interval');
+      expect(AudTap.levelsPath, '/levels');
       expect(AudTap.clear.address, '/clear');
       expect(AudTap.clear.arguments, isEmpty);
     });

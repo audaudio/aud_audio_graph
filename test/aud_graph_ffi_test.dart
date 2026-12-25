@@ -774,6 +774,31 @@ void main() {
       expect(() => graph.tapLevels(osc), throwsA(isA<AudGraphException>()));
     });
 
+    test('receives the levels a tap sends', () async {
+      final osc = oscillator();
+      final tap = graph.createNode(AudTap.typeId, inputChannels: const [1]);
+      graph.transaction((tx) {
+        tx.connect(osc, tap);
+        tx.connect(tap, graph.io);
+      });
+      graph.setParam(tap, AudTap.interval, 1 / 60);
+      graph.start();
+      final messages = <AudNodeMessage>[];
+      final subscription = graph.messages.listen(messages.add);
+      render(4800);
+      graph.pump();
+      await subscription.cancel();
+      expect(messages, hasLength(6));
+      for (final message in messages) {
+        expect(message.node, tap.handle);
+        final levels = AudTapLevels.fromMessage(message)!;
+        expect(levels.channel, 0);
+        expect(levels.peak, closeTo(0.5, 0.01));
+        expect(levels.held, closeTo(0.5, 0.01));
+        expect(levels.isClipped, isFalse);
+      }
+    });
+
     group('state, tail and assets', () {
       Uint8List gainState(double gain) =>
           Uint8List(4)..buffer.asByteData().setFloat32(0, gain, Endian.host);

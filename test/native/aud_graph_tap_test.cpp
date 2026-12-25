@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <cstring>
 #include <functional>
 #include <thread>
 #include <vector>
@@ -96,6 +97,42 @@ std::function<float(int64_t)> sine(double frequency, double amplitude,
     return static_cast<float>(
         amplitude * std::sin(2 * kPi * frequency * static_cast<double>(n) / rate));
   };
+}
+
+// A message "/levels" of a tap.
+struct LevelsMessage {
+  int32_t node;
+  int32_t channel;
+  float peak;
+  float rms;
+  float held;
+  int64_t clipped;
+};
+
+// Takes the messages of the tap and checks their layout.
+std::vector<LevelsMessage> takeLevels(TapFixture& t) {
+  std::vector<AudGraphMessage> records(256);
+  const int32_t count =
+      aud_graph_take_messages(t.f.graph, records.data(), 256);
+  std::vector<LevelsMessage> result;
+  for (int32_t i = 0; i < count; ++i) {
+    const AudGraphMessage& record = records[i];
+    const uint8_t* at = record.data;
+    AUD_CHECK(std::strcmp(reinterpret_cast<const char*>(at), "/levels") == 0);
+    at += std::strlen("/levels") + 1;
+    LevelsMessage m{};
+    m.node = record.node;
+    AUD_CHECK(record.num_args == 5);
+    AUD_CHECK(at[0] == 'i' && at[5] == 'f' && at[10] == 'f' && at[15] == 'f' &&
+              at[20] == 'h');
+    std::memcpy(&m.channel, at + 1, 4);
+    std::memcpy(&m.peak, at + 6, 4);
+    std::memcpy(&m.rms, at + 11, 4);
+    std::memcpy(&m.held, at + 16, 4);
+    std::memcpy(&m.clipped, at + 21, 8);
+    result.push_back(m);
+  }
+  return result;
 }
 
 }  // namespace
@@ -236,6 +273,63 @@ AUD_TEST(the_levels_are_the_same_for_every_block_size) {
     AUD_CHECK_NEAR(levels.rms, all[0].rms, 1e-7);
     AUD_CHECK_NEAR(levels.held, all[0].held, 1e-7);
   }
+}
+
+AUD_TEST(sends_its_levels_at_the_interval) {
+  // One second in blocks shorter and longer than 1/60 s, 800 frames: the
+  // short ones meet the rate, a longer one sends once.
+  for (const uint32_t block : {128u, 1024u}) {
+    TapFixture t(2, block);
+    t.play(48000, sine(1000, 0.5));
+    AUD_CHECK(takeLevels(t).empty());  // off by default
+    t.param(AUD_TAP_PARAM_INTERVAL, 1.0f / 60.0f);
+    t.play(48000, sine(1000, 0.5));
+    const std::vector<LevelsMessage> messages = takeLevels(t);
+    const size_t perChannel = block == 128 ? 60 : 47;
+    AUD_CHECK(messages.size() == 2 * perChannel);
+    for (size_t i = 0; i < messages.size(); ++i) {
+      const LevelsMessage& m = messages[i];
+      AUD_CHECK(m.node == t.tap);
+      AUD_CHECK(m.channel == static_cast<int32_t>(i % 2));
+      AUD_CHECK_NEAR(m.peak, 0.5, 1e-4);
+      AUD_CHECK_NEAR(m.rms, 0.5 / std::sqrt(2.0), 1e-4);
+      AUD_CHECK_NEAR(m.held, 0.5, 1e-4);
+      AUD_CHECK(m.clipped == 0);
+    }
+    // Off again.
+    t.param(AUD_TAP_PARAM_INTERVAL, 0);
+    t.play(48000, sine(1000, 0.5));
+    AUD_CHECK(takeLevels(t).empty());
+    AUD_CHECK(t.f.stats().realtime_violations == 0);
+    AUD_CHECK(t.f.stats().messages_dropped == 0);
+  }
+}
+
+AUD_TEST(a_shorter_interval_counts_as_a_sixtieth_of_a_second) {
+  TapFixture t(1, 128);
+  t.param(AUD_TAP_PARAM_INTERVAL, 0.001f);
+  t.silence(48000);
+  AUD_CHECK(takeLevels(t).size() == 60);
+  t.param(AUD_TAP_PARAM_INTERVAL, 0.1f);
+  t.silence(48000);
+  AUD_CHECK(takeLevels(t).size() == 10);
+}
+
+AUD_TEST(messages_and_reads_do_not_take_peaks_from_each_other) {
+  TapFixture t(1, 256);
+  // What came before the sending starts is not in the first message.
+  t.play(256, [](int64_t) { return 1.0f; });
+  t.param(AUD_TAP_PARAM_INTERVAL, 0.1f);
+  t.play(256, [](int64_t) { return 0.5f; });
+  AUD_CHECK(t.levels().peak == 1.0f);
+  t.silence(4800);
+  const std::vector<LevelsMessage> messages = takeLevels(t);
+  AUD_CHECK(messages.size() == 1 && messages[0].peak == 0.5f &&
+            messages[0].held == 1.0f && messages[0].clipped == 256);
+  t.play(256, [](int64_t) { return 0.25f; });
+  t.silence(4800);
+  AUD_CHECK(takeLevels(t).at(0).peak == 0.25f);
+  AUD_CHECK(t.levels().peak == 0.25f);
 }
 
 AUD_TEST(refuses_levels_of_what_is_no_tap) {

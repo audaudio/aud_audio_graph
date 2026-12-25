@@ -4,6 +4,9 @@
 // Use of this source code is governed by terms that can be
 // found in the LICENSE file in the root of this package.
 
+import 'aud_node_message.dart';
+import 'aud_tap.dart';
+
 // #############################################################################
 /// The levels of one channel of a tap, linear: 1 is 0 dBFS.
 class AudTapLevels {
@@ -15,6 +18,28 @@ class AudTapLevels {
     required this.held,
     required this.clipped,
   });
+
+  /// The levels a tap sent as [message], null for any other message.
+  static AudTapLevels? fromMessage(AudNodeMessage message) {
+    if (message.path != AudTap.levelsPath) return null;
+    return switch (message.arguments) {
+      [
+        final int channel,
+        final double peak,
+        final double rms,
+        final double held,
+        final int clipped,
+      ] =>
+        AudTapLevels(
+          channel: channel,
+          peak: peak,
+          rms: rms,
+          held: held,
+          clipped: clipped,
+        ),
+      _ => null,
+    };
+  }
 
   /// Example levels for tests and docs.
   factory AudTapLevels.example({
@@ -35,8 +60,8 @@ class AudTapLevels {
   /// The channel of the tap.
   final int channel;
 
-  /// The highest absolute sample since the last reading: no peak between
-  /// two readings is lost.
+  /// The highest absolute sample since the last reading, or since the last
+  /// message: no peak in between is lost.
   final double peak;
 
   /// The root mean square of the last 300 ms; it moves every 10 ms.

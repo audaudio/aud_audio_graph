@@ -10,7 +10,7 @@
 // average, a held peak and the number of clipped samples. The audio thread
 // writes, the control thread reads through the calls of the engine
 // (aud_graph_tap_read, aud_graph_tap_meter, aud_graph_tap_levels); neither
-// waits for the other.
+// waits for the other. On demand the tap sends the levels as messages.
 
 #ifndef AUD_GRAPH_TAP_HPP
 #define AUD_GRAPH_TAP_HPP
@@ -37,14 +37,18 @@ constexpr double kTapSumSeconds = 0.01;
 // How long a held peak stays, and how fast it falls afterwards.
 constexpr float kDefaultTapHold = 1.5f;
 constexpr double kTapFallDbPerSecond = 20.0;
+// The shortest time between two messages with the levels.
+constexpr double kMinTapInterval = 1.0 / 60.0;
 // A falling peak below this is silence: -120 dBFS.
 constexpr double kTapSilence = 1e-6;
 
 class Tap : public AudNodeBase {
  public:
-  Tap(const AudNodeDescriptor*, const AudHostApi*) : AudNodeBase(2) {
+  Tap(const AudNodeDescriptor*, const AudHostApi* host)
+      : AudNodeBase(3), host_(host) {
     setParam(AUD_TAP_PARAM_HOLD, kDefaultTapHold);
     setParam(AUD_TAP_PARAM_LIMIT, 0.0f);
+    setParam(AUD_TAP_PARAM_INTERVAL, 0.0f);
   }
 
   // [control] Sizes the ring and forgets what the tap saw.
@@ -63,6 +67,7 @@ class Tap : public AudNodeBase {
     }
     writePos_.store(0, std::memory_order_relaxed);
     meters_.reset(new Meter[channels_]);
+    sinceSend_ = 0;
     return AUD_OK;
   }
 
@@ -76,6 +81,7 @@ class Tap : public AudNodeBase {
       meters_[c].endBlock(context.frames);
     }
     generation_.fetch_add(1, std::memory_order_acq_rel);
+    sendLevels(context.frames);
   }
 
   // [control] Copies the most recent `frames` frames of `channel`;
@@ -176,6 +182,8 @@ class Tap : public AudNodeBase {
     double holding = 0;
     uint32_t holdLeft = 0;
     uint64_t overs = 0;
+    // The peak since the last message.
+    float messagePeak = 0;
     // For the control thread.
     std::atomic<float> peak{0};
     std::atomic<float> rms{0};
@@ -210,6 +218,7 @@ class Tap : public AudNodeBase {
                     ? 0.0f
                     : static_cast<float>(std::sqrt(blockSum / frames)),
                 std::memory_order_relaxed);
+      messagePeak = std::max(messagePeak, blockPeak);
       // The reader swaps the peak with 0. When it does so between the two
       // steps here, it took a peak at least as high as this block's, or
       // the store hands this one to the next read: none is lost.
@@ -278,6 +287,46 @@ class Tap : public AudNodeBase {
             fall_, limit_};
   }
 
+  // Sends the levels of every channel when the interval is over; `frames`
+  // is the block that just ended.
+  void sendLevels(uint32_t frames) {
+    const double interval = param(AUD_TAP_PARAM_INTERVAL);
+    if (interval <= 0) {
+      // The first message covers the time from the start of the sending.
+      sinceSend_ = 0;
+      for (uint32_t c = 0; c < channels_; ++c) meters_[c].messagePeak = 0;
+      return;
+    }
+    const uint32_t every = std::max(
+        1u, static_cast<uint32_t>(std::lround(
+                std::max(interval, kMinTapInterval) * sampleRate())));
+    sinceSend_ += frames;
+    if (sinceSend_ < every) return;
+    // What the block runs beyond the interval counts for the next one, so
+    // that the rate is right on average.
+    sinceSend_ %= every;
+    for (uint32_t c = 0; c < channels_; ++c) sendChannel(c);
+  }
+
+  void sendChannel(uint32_t channel) {
+    Meter& meter = meters_[channel];
+    AudMessageArg args[5] = {};
+    for (AudMessageArg& arg : args) {
+      arg.struct_size = sizeof(AudMessageArg);
+      arg.type = AUD_ARG_FLOAT;
+    }
+    args[0].type = AUD_ARG_INT32;
+    args[0].value.i = static_cast<int32_t>(channel);
+    args[1].value.f = meter.messagePeak;
+    args[2].value.f = static_cast<float>(meter.average);
+    args[3].value.f = static_cast<float>(meter.holding);
+    args[4].type = AUD_ARG_INT64;
+    args[4].value.h = static_cast<int64_t>(meter.overs);
+    const AudMessage message{sizeof(AudMessage), 5, "/levels", args};
+    host_->emit_message(host_->host, this, &message);
+    meter.messagePeak = 0;
+  }
+
   // Copies the input to the output; a channel the input lacks is silent.
   static void passThrough(const AudAudioBus& in, const AudAudioBus& out,
                           uint32_t offset, uint32_t frames) {
@@ -295,6 +344,7 @@ class Tap : public AudNodeBase {
     return ring_.get() + static_cast<size_t>(channel) * ringFrames_;
   }
 
+  const AudHostApi* host_;
   uint32_t channels_ = 0;
   uint32_t ringFrames_ = 0;
   uint32_t sumFrames_ = 1;
@@ -308,6 +358,7 @@ class Tap : public AudNodeBase {
   std::atomic<uint32_t> writePos_{0};
   std::atomic<uint32_t> generation_{0};
   std::unique_ptr<Meter[]> meters_;
+  uint32_t sinceSend_ = 0;  // frames since the last message
 };
 
 // The descriptor of aud.graph.tap.

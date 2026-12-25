@@ -116,6 +116,9 @@ enum {
   AUD_CHANNEL_SPLIT_NUM_OUTPUTS = 16,
   AUD_TAP_PARAM_HOLD = 0,   // seconds a held peak stays, 0 to 10
   AUD_TAP_PARAM_LIMIT = 1,  // dBFS, -20 to 0: what counts as clipped
+  // Seconds from 0 to 1 between two messages with the levels; 0 sends none,
+  // a value below 1/60 counts as 1/60.
+  AUD_TAP_PARAM_INTERVAL = 2,
 };
 
 // How a graph is created. Zero means the default.
@@ -867,6 +870,13 @@ typedef struct AudTapLevels {
 // [control, one reader] Reads the levels of `channel` of a tap and starts
 // its peak again: no peak between two calls is lost, two readers take the
 // peaks from each other.
+//
+// With AUD_TAP_PARAM_INTERVAL the tap also sends its levels by itself, as
+// one message "/levels" per channel (aud_graph_take_messages): the channel
+// (i), the peak since the last message (f), rms (f), held (f) and clipped
+// (h). It sends at the end of the block the interval ends in, a block
+// longer than the interval sends once. The peak of the messages and the one
+// of this call do not touch each other. A full reply queue drops messages.
 AUD_EXPORT int32_t aud_graph_tap_levels(AudGraph* graph, int32_t node,
                                         uint32_t channel, AudTapLevels* out);
 

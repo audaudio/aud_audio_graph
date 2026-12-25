@@ -710,6 +710,13 @@ external int aud_graph_take_notifications(
 /// [control, one reader] Reads the levels of `channel` of a tap and starts
 /// its peak again: no peak between two calls is lost, two readers take the
 /// peaks from each other.
+///
+/// With AUD_TAP_PARAM_INTERVAL the tap also sends its levels by itself, as
+/// one message "/levels" per channel (aud_graph_take_messages): the channel
+/// (i), the peak since the last message (f), rms (f), held (f) and clipped
+/// (h). It sends at the end of the block the interval ends in, a block
+/// longer than the interval sends once. The peak of the messages and the one
+/// of this call do not touch each other. A full reply queue drops messages.
 @ffi.Native<
   ffi.Int32 Function(
     ffi.Pointer<AudGraph>,
@@ -1195,6 +1202,8 @@ const int AUD_SOURCE_TIMING_FIXED = 0;
 const int AUD_SOURCE_TIMING_IMMEDIATE = 1;
 
 const int AUD_TAP_PARAM_HOLD = 0;
+
+const int AUD_TAP_PARAM_INTERVAL = 2;
 
 const int AUD_TAP_PARAM_LIMIT = 1;
 

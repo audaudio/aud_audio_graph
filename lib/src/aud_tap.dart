@@ -25,8 +25,17 @@ abstract final class AudTap {
   /// from -20 to 0; 0 by default.
   static const String limit = 'limit';
 
+  /// The parameter with the time between two messages with the levels, in
+  /// seconds from 0 to 1. 0, the default, sends none; a value below 1/60
+  /// counts as 1/60. The messages arrive on `AudGraph.messages`, one per
+  /// channel, and `AudTapLevels.fromMessage` reads them.
+  static const String interval = 'interval';
+
   // ...........................................................................
   /// The message that sets the count of the clipped samples to 0 and drops
   /// the held peak, for `AudGraph.sendMessage`.
   static final AudOscMessage clear = AudOscMessage('/clear');
+
+  /// The path of the messages the tap sends its levels with.
+  static const String levelsPath = '/levels';
 }

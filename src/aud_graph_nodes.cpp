@@ -529,6 +529,8 @@ const AudParamDescriptor kTapParams[] = {
      kDefaultTapHold, 0, 0, 0},
     {sizeof(AudParamDescriptor), "limit", "Limit", "dBFS", -20.0f, 0.0f, 0.0f,
      0, 0, 0},
+    {sizeof(AudParamDescriptor), "interval", "Interval", "s", 0.0f, 1.0f, 0.0f,
+     0, 0, 0},
 };
 
 const AudNodeVTable kTapVTable = AudNodeVTableFor<Tap>::vtable();
@@ -551,7 +553,7 @@ const AudNodeDescriptor kTapDescriptor = {
     0,
     kTapEventInputs,
     nullptr,
-    2,
+    3,
     0,
     kTapParams,
     nullptr,

@@ -6,10 +6,10 @@
 
 - Make the tap an ordinary node
 - Give the tap levels that miss nothing
+- Let a tap send its levels by itself
 
-aud_graph_tap_levels and AudGraph.tapLevels read the highest peak since the last call, the average over 300 ms, a held peak and the number of clipped samples
-The parameters hold and limit and the message /clear of aud.graph.tap
-Add AudTap and AudTapLevels
+The parameter interval of aud.graph.tap sends the levels as one message /levels per channel, at most 60 times a second
+AudTapLevels.fromMessage reads the message
 
 ## 1.1.0 - 2026-12-25
 
