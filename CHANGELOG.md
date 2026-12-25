@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- Rank only the first note off of a pitch first
+
+A second note off of a sounding pitch in one block keeps its order
+behind its note on, so late events no longer hang a note
+Move the graph timing tests to the test clock with exact bins
+
 ## 1.0.1 - 2026-12-25
 
 ### Changed
