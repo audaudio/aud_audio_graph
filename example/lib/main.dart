@@ -7,12 +7,15 @@
 import 'package:aud_audio_graph/aud_audio_graph_ffi.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'tap_meter.dart';
+
 void main() {
   runApp(const AudGraphExampleApp());
 }
 
 /// Lists the node types of a graph and renders the reference chain
-/// oscillator → filter → gain → output offline.
+/// oscillator → filter → gain → output offline, above the moving levels of a
+/// tap.
 class AudGraphExampleApp extends StatefulWidget {
   /// Creates the example app.
   const AudGraphExampleApp({super.key});
@@ -72,6 +75,7 @@ class _AudGraphExampleAppState extends State<AudGraphExampleApp> {
         body: ListView(
           padding: const EdgeInsets.all(16),
           children: [
+            const TapMeter(),
             for (final type in _types)
               ListTile(
                 title: Text(type.typeId),
