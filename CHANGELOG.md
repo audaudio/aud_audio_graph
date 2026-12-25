@@ -2,13 +2,16 @@
 
 ## Unreleased
 
+### Changed
+
+- Fade the output on demand, render without an input
+
+fadeOutput() ramps the output buses to silence and back
+A graph with input buses takes a render without them and reads silence
+
 ### Fixed
 
 - Rank only the first note off of a pitch first
-
-A second note off of a sounding pitch in one block keeps its order
-behind its note on, so late events no longer hang a note
-Move the graph timing tests to the test clock with exact bins
 
 ## 1.0.1 - 2026-12-25
 
@@ -71,6 +74,7 @@ Move the graph timing tests to the test clock with exact bins
 
 - Keep test within the test_api that flutter_test pins
 
+
 ## 0.6.0 - 2026-10-28
 
 ### Changed
@@ -94,6 +98,7 @@ Move the graph timing tests to the test clock with exact bins
 - Upgrade aud_midi_standard to 0.2.0
 
 - Lift the lock file to the newest resolvable versions
+
 
 ## 0.5.5 - 2026-10-24
 
@@ -184,6 +189,7 @@ Move the graph timing tests to the test clock with exact bins
 
 - The README examples compile; the p99 of 47 voices on the Galaxy Tab S4 is 1.29
 
+
 ## 0.5.1 - 2026-10-12
 
 ### Added
@@ -233,6 +239,7 @@ Move the graph timing tests to the test clock with exact bins
 - The capacity of a source is at most 2^20; the Dart example attaches, detaches, sets latencyNs and lists graph.eventSources
 
 - Statics after the public getters; the stress tests carry their numbers in AUD_CHECK_MSG instead of printing them
+
 
 ## 0.5.0 - 2026-10-12
 
@@ -302,6 +309,7 @@ Move the graph timing tests to the test clock with exact bins
 
 - The error tests check the type and the message; AudCacheUsage and AudNodeMessage get their landmarks
 
+
 ## 0.4.0 - 2026-10-09
 
 ### Changed
@@ -336,6 +344,7 @@ Move the graph timing tests to the test clock with exact bins
 - Refuse descriptors without parameter or string ids
 
 - Add AudHost and the asset table of the graph document on the Dart side
+
 
 ## 0.2.0 - 2026-10-08
 

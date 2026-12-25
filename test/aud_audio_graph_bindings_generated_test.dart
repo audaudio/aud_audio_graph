@@ -72,6 +72,8 @@ void main() {
         expect(bindings.aud_graph_prepare(nullptr, 0, 0), lessThan(0));
         expect(bindings.aud_graph_start(nullptr), lessThan(0));
         expect(bindings.aud_graph_suspend(nullptr), lessThan(0));
+        expect(bindings.aud_graph_fade_output(nullptr, 1), lessThan(0));
+        expect(bindings.aud_graph_output_audible(nullptr), lessThan(0));
         expect(bindings.aud_graph_resume(nullptr), lessThan(0));
         expect(bindings.aud_graph_stop(nullptr), lessThan(0));
         expect(bindings.aud_graph_state(nullptr), lessThan(0));

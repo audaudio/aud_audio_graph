@@ -713,6 +713,10 @@ struct AudGraph {
   uint32_t numDeferred = 0;
   std::vector<aud::NodeRange> nodeRanges;
   std::vector<float> silence;
+  // The fade of the output: the control thread says what it wants, the
+  // realtime thread keeps the place on the ramp, 0 silent, fadeFrames full.
+  std::atomic<uint32_t> outputAudible{1};
+  uint32_t outputFade = 0;
   aud::BlockDiagnostics diagnostics;
   uint32_t currentNode = UINT32_MAX;  // the node job that runs
   bool offline = false;

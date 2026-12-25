@@ -1261,6 +1261,18 @@ AUD_EXPORT int32_t aud_graph_resume(AudGraph* graph) {
   return AUD_OK;
 }
 
+AUD_EXPORT int32_t aud_graph_fade_output(AudGraph* graph, int32_t audible) {
+  if (graph == nullptr) return AUD_ERROR_INVALID_ARGUMENT;
+  graph->outputAudible.store(audible != 0 ? 1 : 0, std::memory_order_release);
+  return AUD_OK;
+}
+
+AUD_EXPORT int32_t aud_graph_output_audible(const AudGraph* graph) {
+  if (graph == nullptr) return AUD_ERROR_INVALID_ARGUMENT;
+  return static_cast<int32_t>(
+      graph->outputAudible.load(std::memory_order_acquire));
+}
+
 AUD_EXPORT int32_t aud_graph_stop(AudGraph* graph) {
   if (graph == nullptr) return AUD_ERROR_INVALID_ARGUMENT;
   const uint32_t state = graph->state.load(std::memory_order_acquire);

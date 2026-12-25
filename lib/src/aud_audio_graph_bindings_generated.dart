@@ -260,6 +260,15 @@ external int aud_graph_disconnect_events(
   int to_port,
 );
 
+/// [control] Fades the output buses out (`audible` 0) or in again (not 0),
+/// from the next block on over the `fade_frames` of the graph, across as many
+/// blocks as that takes. The graph renders on meanwhile: the transport runs,
+/// taps and nodes without an output see their signal. Asking again for what
+/// was asked for last changes nothing; a graph starts audible. A graph that
+/// is not running fades when it renders again; aud_graph_prepare ends a fade.
+@ffi.Native<ffi.Int32 Function(ffi.Pointer<AudGraph>, ffi.Int32)>()
+external int aud_graph_fade_output(ffi.Pointer<AudGraph> graph, int audible);
+
 /// [control] Copies the counters.
 @ffi.Native<
   ffi.Int32 Function(ffi.Pointer<AudGraph>, ffi.Pointer<AudGraphStats>)
@@ -414,6 +423,10 @@ external int aud_graph_nodes(
 @ffi.Native<ffi.Int32 Function(ffi.Pointer<AudGraph>)>()
 external int aud_graph_num_node_types(ffi.Pointer<AudGraph> graph);
 
+/// [control] What aud_graph_fade_output asked for last: 1 audible, 0 silent.
+@ffi.Native<ffi.Int32 Function(ffi.Pointer<AudGraph>)>()
+external int aud_graph_output_audible(ffi.Pointer<AudGraph> graph);
+
 /// [control] The latency of the published program from the graph inputs to
 /// the graph outputs in frames.
 @ffi.Native<ffi.Int32 Function(ffi.Pointer<AudGraph>)>()
@@ -446,7 +459,9 @@ external int aud_graph_remove_node(ffi.Pointer<AudGraph> graph, int node);
 
 /// [realtime] Renders one block into the host's buses: the render function
 /// of plugin-002, `user` is the graph. Blocks longer than the prepared
-/// maximum are refused with AUD_ERROR_INVALID_ARGUMENT and silence; a graph
+/// maximum are refused with AUD_ERROR_INVALID_ARGUMENT and silence. A request
+/// without input buses is valid for a graph that has some: they read silence,
+/// so one graph serves a stream with an input and one without. A graph
 /// that is not running renders silence and returns AUD_OK. The events of
 /// the request at one offset reach a node in their order - a bank select
 /// before its program change -, but for the rule of interop-002 that puts

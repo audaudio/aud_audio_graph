@@ -671,6 +671,22 @@ void main() {
         graph.dispose();
       });
 
+      test('fades the output out and in, over fadeFrames', () {
+        final osc = oscillator();
+        graph.transaction((tx) => tx.connect(osc, graph.io));
+        graph.start();
+        render(2560);
+        expect(graph.outputAudible, isTrue);
+        graph.fadeOutput(audible: false);
+        expect(graph.outputAudible, isFalse);
+        final faded = render(480);
+        expect(faded.take(200), isNot(everyElement(0)));
+        expect(faded.skip(239), everyElement(0));
+        graph.fadeOutput(audible: true);
+        expect(graph.outputAudible, isTrue);
+        expect(render(480), isNot(everyElement(0)));
+      });
+
       test('the listener wakes pump() after a render', () async {
         final listening = AudGraphFfi(
           maxFrames: 256,

@@ -1550,7 +1550,11 @@ void patchPointers(AudGraph* graph, const AudRenderRequest* request) {
                   static_cast<size_t>(slot.index) * program->maxFrames;
         break;
       case SlotKind::input:
-        pointer = request->inputs[slot.index].channels[slot.channel];
+        // A request without inputs reads silence. Nothing writes an input
+        // slot: a node in place mixes into its output buffer.
+        pointer = request->num_input_buses == 0
+                      ? graph->silence.data()
+                      : request->inputs[slot.index].channels[slot.channel];
         break;
       case SlotKind::output:
         pointer = request->outputs[slot.index].channels[slot.channel];
@@ -2033,9 +2037,39 @@ float peakOf(const AudRenderRequest* request) {
   return peak;
 }
 
+// Ramps the output buses towards what aud_graph_fade_output asked for last.
+// The place on the ramp counts frames, so a ramp takes the same time in any
+// blocks, ends at exactly 0 or 1, and turns round where it stands.
+void fadeOutputs(AudGraph* graph, const AudRenderRequest* request) {
+  const uint32_t length = graph->fadeFrames;
+  const bool audible = graph->outputAudible.load(std::memory_order_acquire) != 0;
+  const uint32_t start = std::min(graph->outputFade, length);
+  const uint32_t target = audible ? length : 0;
+  if (start == target && audible) return;
+  const uint32_t frames = request->frames;
+  const uint32_t left = audible ? target - start : start;
+  const uint32_t ramp = std::min(left, frames);
+  for (uint32_t b = 0; b < request->num_output_buses; ++b) {
+    const AudAudioBus& bus = request->outputs[b];
+    for (uint32_t c = 0; c < bus.num_channels; ++c) {
+      float* samples = bus.channels[c];
+      for (uint32_t i = 0; i < ramp; ++i) {
+        const uint32_t at = audible ? start + i + 1 : start - i - 1;
+        samples[i] *= static_cast<float>(at) / static_cast<float>(length);
+      }
+      if (!audible) {
+        std::fill(samples + ramp, samples + frames, 0.0f);
+      }
+    }
+  }
+  graph->outputFade = audible ? start + ramp : start - ramp;
+}
+
 bool validRequest(const AudGraph* graph, const AudRenderRequest* request) {
   if (request->frames == 0 || request->frames > graph->maxFrames) return false;
-  if (request->num_input_buses != graph->inputChannels.size() ||
+  // No input at all is silence on every input bus; some are a mistake.
+  if ((request->num_input_buses != 0 &&
+       request->num_input_buses != graph->inputChannels.size()) ||
       request->num_output_buses != graph->outputChannels.size()) {
     return false;
   }
@@ -2075,6 +2109,9 @@ void prepareRealtime(AudGraph* graph) {
   aud_time_filter_init(&graph->filter, graph->sampleRate,
                        AUD_TIME_FILTER_DEFAULT_WINDOW);
   graph->silence.assign(graph->maxFrames, 0.0f);
+  // No block renders: a fade under way ends here, for the length of a fade
+  // may be another at the new rate.
+  graph->outputFade = graph->outputAudible.load() != 0 ? graph->fadeFrames : 0;
   resetTime(graph);
 }
 
@@ -2433,6 +2470,7 @@ int32_t renderBlock(AudGraph* graph,
       releaseMessage(graph, graph->blockEvents[i].event);
     }
   }
+  fadeOutputs(graph, request);
   publishTransport(graph, frames);
   const float peak = peakOf(request);
   if (peak > graph->outputPeak.load(std::memory_order_relaxed)) {
