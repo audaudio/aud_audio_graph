@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.1.0 - 2026-12-25
+
+### Changed
+
+- Fade the output on demand, render without an input
+- Name the output fades in the index
+- Document the fade of the output
+
+### Fixed
+
+- Rank only the first note off of a pitch first
+
 ## 1.0.1 - 2026-12-25
 
 ### Changed

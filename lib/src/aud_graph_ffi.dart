@@ -967,6 +967,18 @@ class AudGraphFfi implements AudGraph {
   void resume() =>
       AudGraphException.check(bindings.aud_graph_resume(_pointer), 'resume');
 
+  /// Fades the output out, or in again when [audible]; see
+  /// [AudGraph.fadeOutput].
+  @override
+  void fadeOutput({required bool audible}) => AudGraphException.check(
+    bindings.aud_graph_fade_output(_pointer, audible ? 1 : 0),
+    'fade the output',
+  );
+
+  /// What [fadeOutput] was asked for last.
+  @override
+  bool get outputAudible => bindings.aud_graph_output_audible(_pointer) == 1;
+
   /// Stops rendering: running notes are closed, the transport stops.
   @override
   void stop() =>

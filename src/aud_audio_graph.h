@@ -336,6 +336,17 @@ AUD_EXPORT int32_t aud_graph_suspend(AudGraph* graph);
 // [control] Resumes rendering after a suspension.
 AUD_EXPORT int32_t aud_graph_resume(AudGraph* graph);
 
+// [control] Fades the output buses out (`audible` 0) or in again (not 0),
+// from the next block on over the `fade_frames` of the graph, across as many
+// blocks as that takes. The graph renders on meanwhile: the transport runs,
+// taps and nodes without an output see their signal. Asking again for what
+// was asked for last changes nothing; a graph starts audible. A graph that
+// is not running fades when it renders again; aud_graph_prepare ends a fade.
+AUD_EXPORT int32_t aud_graph_fade_output(AudGraph* graph, int32_t audible);
+
+// [control] What aud_graph_fade_output asked for last: 1 audible, 0 silent.
+AUD_EXPORT int32_t aud_graph_output_audible(const AudGraph* graph);
+
 // [control] Stops rendering: running notes are closed, the transport stops
 // and the time filter resets. Returns when no render is in flight.
 AUD_EXPORT int32_t aud_graph_stop(AudGraph* graph);
@@ -787,7 +798,9 @@ AUD_EXPORT int32_t aud_graph_render_load(const AudGraph* graph,
 
 // [realtime] Renders one block into the host's buses: the render function
 // of plugin-002, `user` is the graph. Blocks longer than the prepared
-// maximum are refused with AUD_ERROR_INVALID_ARGUMENT and silence; a graph
+// maximum are refused with AUD_ERROR_INVALID_ARGUMENT and silence. A request
+// without input buses is valid for a graph that has some: they read silence,
+// so one graph serves a stream with an input and one without. A graph
 // that is not running renders silence and returns AUD_OK. The events of
 // the request at one offset reach a node in their order - a bank select
 // before its program change -, but for the rule of interop-002 that puts

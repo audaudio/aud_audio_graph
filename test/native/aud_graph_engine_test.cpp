@@ -380,6 +380,28 @@ AUD_TEST(keeps_a_short_note_in_order_and_retriggers_a_sounding_one) {
   AUD_CHECK(g_records.size() == 2);
   AUD_CHECK(aud_ump_is_note_off(g_records[0].word0, 0) &&
             aud_ump_is_note_on(g_records[1].word0, 0));
+  // Two notes of a sounding pitch in one block, as late events bring them
+  // all to the block start: only the first note off closes the earlier
+  // note, the second keeps its place behind the note on it belongs to.
+  g_records.clear();
+  AUD_CHECK(aud_graph_send_event(f.graph, recorder, &off, nullptr, 0) == AUD_OK);
+  AUD_CHECK(aud_graph_send_event(f.graph, recorder, &on, nullptr, 0) == AUD_OK);
+  AUD_CHECK(aud_graph_send_event(f.graph, recorder, &off, nullptr, 0) == AUD_OK);
+  f.render(256);
+  AUD_CHECK(g_records.size() == 3);
+  AUD_CHECK(aud_ump_is_note_off(g_records[0].word0, 0) &&
+            aud_ump_is_note_on(g_records[1].word0, 0) &&
+            aud_ump_is_note_off(g_records[2].word0, 0));
+  // The next block closes the pitch afresh.
+  g_records.clear();
+  AUD_CHECK(aud_graph_send_event(f.graph, recorder, &on, nullptr, 0) == AUD_OK);
+  f.render(256);
+  AUD_CHECK(aud_graph_send_event(f.graph, recorder, &on, nullptr, 0) == AUD_OK);
+  AUD_CHECK(aud_graph_send_event(f.graph, recorder, &off, nullptr, 0) == AUD_OK);
+  f.render(256);
+  AUD_CHECK(g_records.size() == 3);
+  AUD_CHECK(aud_ump_is_note_off(g_records[1].word0, 0) &&
+            aud_ump_is_note_on(g_records[2].word0, 0));
 }
 
 AUD_TEST(keeps_the_events_of_a_render_request_at_one_offset_in_order) {
@@ -524,4 +546,132 @@ AUD_TEST(refuses_descriptors_without_parameter_or_string_ids) {
   AUD_CHECK(host->register_node_type(host->host, &d) == AUD_ERROR_INVALID_ARGUMENT);
   d.output_buses = kMonoOut;
   AUD_CHECK(host->register_node_type(host->host, &d) == AUD_OK);
+}
+
+// ############################################################################
+// Inputs that are not there and the fade of the output
+
+AUD_TEST(renders_without_the_input_of_the_stream) {
+  // The same graph, once with silence at its input and once without one.
+  std::vector<float> results[2];
+  for (int withoutInput = 0; withoutInput < 2; ++withoutInput) {
+    Fixture f(2, 2, 256);
+    const int32_t osc = steadyOscillator(f);
+    const int32_t gain = f.node("aud.test.delay");
+    f.commit([&] {
+      f.connect(AUD_GRAPH_NODE, AUD_GRAPH_NODE);
+      f.connect(AUD_GRAPH_NODE, gain);
+      f.connect(gain, AUD_GRAPH_NODE);
+      f.connect(osc, AUD_GRAPH_NODE);
+    });
+    aud_graph_start(f.graph);
+    for (int block = 0; block < 8; ++block) {
+      AudRenderRequest request = f.renderRequest(256);
+      if (withoutInput) {
+        request.num_input_buses = 0;
+        request.inputs = nullptr;
+      }
+      AUD_CHECK(aud_graph_render(f.graph, &request) == AUD_OK);
+      for (const auto& channel : f.out) {
+        results[withoutInput].insert(results[withoutInput].end(),
+                                     channel.begin(), channel.begin() + 256);
+      }
+    }
+    // The input is back with the next request that brings one.
+    f.in[0].assign(f.in[0].size(), 0.25f);
+    f.in[1].assign(f.in[1].size(), 0.25f);
+    AUD_CHECK(f.render(256) == AUD_OK);
+    AUD_CHECK_NEAR(f.out[0][255], results[withoutInput].back() + 0.5f, 1e-6);
+  }
+  AUD_CHECK(results[0] == results[1]);
+  // A wrong number of buses that is not zero stays a mistake.
+  Fixture f(1, 1, 64);
+  aud_graph_start(f.graph);
+  AudAudioBus two[2] = {f.inBus, f.inBus};
+  AudRenderRequest request = f.renderRequest(64);
+  request.num_input_buses = 2;
+  request.inputs = two;
+  AUD_CHECK(aud_graph_render(f.graph, &request) == AUD_ERROR_INVALID_ARGUMENT);
+}
+
+AUD_TEST(fades_the_output_out_and_in) {
+  for (const uint32_t block : {64u, 1000u}) {
+    Fixture f(0, 2, 1000);
+    const int32_t osc = steadyOscillator(f);
+    f.commit([&] { f.connect(osc, AUD_GRAPH_NODE); });
+    aud_graph_start(f.graph);
+    f.renderFrames(2000, block);
+    const float level = f.out[0][0];
+    AUD_CHECK_NEAR(level, 0.5f, 1e-6);
+    AUD_CHECK(aud_graph_output_audible(f.graph) == 1);
+    AUD_CHECK(aud_graph_fade_output(f.graph, 0) == AUD_OK);
+    AUD_CHECK(aud_graph_output_audible(f.graph) == 0);
+    // One ramp over 5 ms, shared by the blocks, exactly 0 at its end.
+    const std::vector<float> down = f.renderFrames(4 * block, block);
+    uint32_t wrong = 0;
+    for (uint32_t i = 0; i < down.size(); ++i) {
+      const float gain =
+          i < kFade ? static_cast<float>(kFade - 1 - i) / kFade : 0.0f;
+      if (std::fabs(down[i] - level * gain) > 1e-6f) wrong += 1;
+      if (i >= kFade - 1 && down[i] != 0.0f) wrong += 1;
+    }
+    AUD_CHECK(wrong == 0);
+    if (down.size() < kFade) f.renderFrames(kFade, block);
+    // Both channels are silent, and what the graph renders goes on.
+    f.render(block);
+    for (const auto& channel : f.out) {
+      for (uint32_t i = 0; i < block; ++i) AUD_CHECK(channel[i] == 0.0f);
+    }
+    // In again: the mirror of the way out.
+    AUD_CHECK(aud_graph_fade_output(f.graph, 1) == AUD_OK);
+    const std::vector<float> up = f.renderFrames(4 * block, block);
+    wrong = 0;
+    for (uint32_t i = 0; i < up.size(); ++i) {
+      const float gain = i < kFade ? static_cast<float>(i + 1) / kFade : 1.0f;
+      if (std::fabs(up[i] - level * gain) > 1e-6f) wrong += 1;
+    }
+    AUD_CHECK(wrong == 0);
+  }
+}
+
+AUD_TEST(a_fade_asked_twice_does_not_start_again) {
+  Fixture f(0, 1, 60);
+  const int32_t osc = steadyOscillator(f);
+  f.commit([&] { f.connect(osc, AUD_GRAPH_NODE); });
+  aud_graph_start(f.graph);
+  f.renderFrames(600, 60);
+  aud_graph_fade_output(f.graph, 0);
+  f.renderFrames(120, 60);
+  AUD_CHECK_NEAR(f.out[0][59], 0.25f, 1e-6);
+  aud_graph_fade_output(f.graph, 0);
+  f.renderFrames(60, 60);
+  AUD_CHECK_NEAR(f.out[0][59], 0.125f, 1e-6);
+  // Turned round on the way: it goes on from where it stands.
+  aud_graph_fade_output(f.graph, 1);
+  f.renderFrames(60, 60);
+  AUD_CHECK_NEAR(f.out[0][59], 0.25f, 1e-6);
+  f.renderFrames(120, 60);
+  AUD_CHECK_NEAR(f.out[0][59], 0.5f, 1e-6);
+}
+
+AUD_TEST(a_prepare_ends_the_fade_of_the_output) {
+  Fixture f(0, 1, 60);
+  const int32_t osc = steadyOscillator(f);
+  f.commit([&] { f.connect(osc, AUD_GRAPH_NODE); });
+  aud_graph_start(f.graph);
+  f.renderFrames(600, 60);
+  aud_graph_fade_output(f.graph, 0);
+  f.render(60);
+  AUD_CHECK(f.out[0][59] > 0.3f);
+  aud_graph_suspend(f.graph);
+  AUD_CHECK(aud_graph_prepare(f.graph, 96000, 60) == AUD_OK);
+  aud_graph_resume(f.graph);
+  // Silent from the first frame, and the way in is as long as 5 ms are now.
+  for (const float sample : f.renderFrames(600, 60)) AUD_CHECK(sample == 0.0f);
+  aud_graph_fade_output(f.graph, 1);
+  const std::vector<float> up = f.renderFrames(480, 60);
+  AUD_CHECK_NEAR(up[239], 0.25f, 1e-6);
+  AUD_CHECK_NEAR(up[479], 0.5f, 1e-6);
+  AUD_CHECK(aud_graph_fade_output(nullptr, 1) == AUD_ERROR_INVALID_ARGUMENT);
+  AUD_CHECK(aud_graph_output_audible(nullptr) == AUD_ERROR_INVALID_ARGUMENT);
 }

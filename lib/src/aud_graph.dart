@@ -403,6 +403,16 @@ abstract interface class AudGraph {
   /// Resumes rendering after a suspension.
   void resume();
 
+  /// Fades the output out, or in again when [audible], from the next block
+  /// on over [AudGraphOptions.fadeFrames]; returns at once. The graph renders
+  /// on meanwhile: the transport runs, and taps and nodes without an output
+  /// see their signal. Asking again for what was asked for last changes
+  /// nothing. [prepare] ends a fade that is under way.
+  void fadeOutput({required bool audible});
+
+  /// What [fadeOutput] was asked for last; a graph starts audible.
+  bool get outputAudible;
+
   /// Stops rendering: running notes are closed, the transport stops.
   void stop();
 
