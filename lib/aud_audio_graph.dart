@@ -28,5 +28,6 @@ export 'src/aud_graph_transport_state.dart';
 export 'src/aud_histogram.dart';
 export 'src/aud_load.dart';
 export 'src/aud_node_message.dart';
+export 'src/aud_pan.dart';
 export 'src/aud_tap.dart';
 export 'src/aud_tap_levels.dart';

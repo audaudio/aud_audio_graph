@@ -49,6 +49,7 @@ typedef struct AudGraph AudGraph;
 #define AUD_GRAPH_MIXER_TYPE_ID "aud.graph.mixer"
 #define AUD_GRAPH_FILTER_TYPE_ID "aud.graph.filter"
 #define AUD_GRAPH_CHANNEL_SPLIT_TYPE_ID "aud.graph.channel_split"
+#define AUD_GRAPH_PAN_TYPE_ID "aud.graph.pan"
 
 // The handle of the graph itself.
 #define AUD_GRAPH_NODE 0
@@ -119,6 +120,7 @@ enum {
   // Seconds from 0 to 1 between two messages with the levels; 0 sends none,
   // a value below 1/60 counts as 1/60.
   AUD_TAP_PARAM_INTERVAL = 2,
+  AUD_PAN_PARAM_PAN = 0,  // -1 left, 0 middle, 1 right
 };
 
 // How a graph is created. Zero means the default.

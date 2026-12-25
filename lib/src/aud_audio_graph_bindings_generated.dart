@@ -1129,6 +1129,8 @@ const int AUD_GRAPH_NODE = 0;
 
 const String AUD_GRAPH_OSCILLATOR_TYPE_ID = 'aud.graph.oscillator';
 
+const String AUD_GRAPH_PAN_TYPE_ID = 'aud.graph.pan';
+
 const int AUD_GRAPH_PERIOD_BINS = 512;
 
 const int AUD_GRAPH_PERIOD_BIN_NS = 100000;
@@ -1188,6 +1190,8 @@ const int AUD_OSCILLATOR_PARAM_AMPLITUDE = 1;
 const int AUD_OSCILLATOR_PARAM_FREQUENCY = 0;
 
 const int AUD_OSCILLATOR_PARAM_WAVEFORM = 2;
+
+const int AUD_PAN_PARAM_PAN = 0;
 
 const int AUD_SOURCE_DELAY_BINS = 500;
 

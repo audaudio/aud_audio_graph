@@ -2,14 +2,18 @@
 
 ## Unreleased
 
+### Added
+
+- Add the node aud.graph.pan
+
+It places a mono signal between left and right at constant power and balances a stereo signal, with a ramp
+Add AudPan
+
 ### Changed
 
 - Make the tap an ordinary node
 - Give the tap levels that miss nothing
 - Let a tap send its levels by itself
-
-The parameter interval of aud.graph.tap sends the levels as one message /levels per channel, at most 60 times a second
-AudTapLevels.fromMessage reads the message
 
 ## 1.1.0 - 2026-12-25
 
