@@ -5,9 +5,9 @@
 ### Changed
 
 - Fade the output on demand, render without an input
+- Name the output fades in the index
 
-fadeOutput() ramps the output buses to silence and back
-A graph with input buses takes a render without them and reads silence
+index.jsonc names the fades on demand and renders without inputs
 
 ### Fixed
 
