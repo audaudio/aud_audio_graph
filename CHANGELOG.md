@@ -5,8 +5,9 @@
 ### Changed
 
 - Send an AudOscInt64 to a node as 64 bits
+- Tell how to send 64-bit integers to a node
 
-A plain int that fits 32 bits goes as i, as before
+A blog post about the conversion of AudOscInt64
 Co-Authored-By: Claude Opus 5.6 [noreply@anthropic.com](mailto:noreply@anthropic.com)
 
 ## 1.2.0 - 2026-12-25
