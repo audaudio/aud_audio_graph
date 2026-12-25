@@ -1864,46 +1864,6 @@ void runFeedbackWrite(AudGraph* graph, const Job& job, uint32_t frames) {
   instance->delayPos = pos;
 }
 
-void runTap(AudGraph* graph, const Job& job, uint32_t frames) {
-  Program* program = graph->current;
-  ProgramNode& node = program->nodes[job.node];
-  if (node.skip) return;
-  NodeInstance* instance = node.instance;
-  TapState& tap = instance->tap;
-  float* const* src = program->channelPointers.data() + job.srcRef;
-  float* const* dst = program->channelPointers.data() + job.dstRef;
-  const uint32_t shared = std::min(job.srcChannels, job.dstChannels);
-  for (uint32_t c = 0; c < shared; ++c) {
-    std::memcpy(dst[c], src[c], sizeof(float) * frames);
-  }
-  for (uint32_t c = shared; c < job.dstChannels; ++c) {
-    std::memset(dst[c], 0, sizeof(float) * frames);
-  }
-  tap.generation.fetch_add(1, std::memory_order_acq_rel);
-  const uint32_t ringFrames = tap.ringFrames;
-  for (uint32_t c = 0; c < tap.channels && c < job.srcChannels; ++c) {
-    std::atomic<float>* ring = tap.ring.get() + static_cast<size_t>(c) * ringFrames;
-    float peak = 0;
-    double sum = 0;
-    uint32_t pos = tap.writePos.load(std::memory_order_relaxed);
-    for (uint32_t i = 0; i < frames; ++i) {
-      const float v = src[c][i];
-      ring[pos].store(v, std::memory_order_relaxed);
-      pos = pos + 1 == ringFrames ? 0 : pos + 1;
-      peak = std::max(peak, std::fabs(v));
-      sum += static_cast<double>(v) * v;
-    }
-    tap.peak[c].store(peak, std::memory_order_relaxed);
-    tap.rms[c].store(
-        frames == 0 ? 0.0f : static_cast<float>(std::sqrt(sum / frames)),
-        std::memory_order_relaxed);
-  }
-  tap.writePos.store(
-      (tap.writePos.load(std::memory_order_relaxed) + frames) % ringFrames,
-      std::memory_order_relaxed);
-  tap.generation.fetch_add(1, std::memory_order_acq_rel);
-}
-
 void runJobs(AudGraph* graph, uint32_t frames) {
   Program* program = graph->current;
   for (const Job& job : program->jobs) {
@@ -1923,9 +1883,6 @@ void runJobs(AudGraph* graph, uint32_t frames) {
         break;
       case JobKind::feedbackWrite:
         runFeedbackWrite(graph, job, frames);
-        break;
-      case JobKind::tap:
-        runTap(graph, job, frames);
         break;
     }
   }

@@ -49,6 +49,7 @@ typedef struct AudGraph AudGraph;
 #define AUD_GRAPH_MIXER_TYPE_ID "aud.graph.mixer"
 #define AUD_GRAPH_FILTER_TYPE_ID "aud.graph.filter"
 #define AUD_GRAPH_CHANNEL_SPLIT_TYPE_ID "aud.graph.channel_split"
+#define AUD_GRAPH_PAN_TYPE_ID "aud.graph.pan"
 
 // The handle of the graph itself.
 #define AUD_GRAPH_NODE 0
@@ -114,6 +115,12 @@ enum {
   // output n carries UMP channel n (MIDI channel n + 1), output 0 also
   // every event that is no channel voice message.
   AUD_CHANNEL_SPLIT_NUM_OUTPUTS = 16,
+  AUD_TAP_PARAM_HOLD = 0,   // seconds a held peak stays, 0 to 10
+  AUD_TAP_PARAM_LIMIT = 1,  // dBFS, -20 to 0: what counts as clipped
+  // Seconds from 0 to 1 between two messages with the levels; 0 sends none,
+  // a value below 1/60 counts as 1/60.
+  AUD_TAP_PARAM_INTERVAL = 2,
+  AUD_PAN_PARAM_PAN = 0,  // -1 left, 0 middle, 1 right
 };
 
 // How a graph is created. Zero means the default.
@@ -844,6 +851,36 @@ AUD_EXPORT int32_t aud_graph_tap_read(AudGraph* graph, int32_t node,
 AUD_EXPORT int32_t aud_graph_tap_meter(AudGraph* graph, int32_t node,
                                        uint32_t channel, float* peak,
                                        float* rms);
+
+// The levels of one channel of a tap, linear: 1 is 0 dBFS.
+typedef struct AudTapLevels {
+  uint32_t struct_size;
+  // The highest absolute sample since the last call for the channel; 0
+  // when no block came in between.
+  float peak;
+  // The root mean square of the last 300 ms, silence before the tap was
+  // prepared included; it moves every 10 ms.
+  float rms;
+  // The highest absolute sample, held for AUD_TAP_PARAM_HOLD, then falling
+  // by 20 dB per second until a sample is higher.
+  float held;
+  // The samples at or above AUD_TAP_PARAM_LIMIT since the tap was prepared
+  // or took the message "/clear", which also drops the held peak.
+  uint64_t clipped;
+} AudTapLevels;
+
+// [control, one reader] Reads the levels of `channel` of a tap and starts
+// its peak again: no peak between two calls is lost, two readers take the
+// peaks from each other.
+//
+// With AUD_TAP_PARAM_INTERVAL the tap also sends its levels by itself, as
+// one message "/levels" per channel (aud_graph_take_messages): the channel
+// (i), the peak since the last message (f), rms (f), held (f) and clipped
+// (h). It sends at the end of the block the interval ends in, a block
+// longer than the interval sends once. The peak of the messages and the one
+// of this call do not touch each other. A full reply queue drops messages.
+AUD_EXPORT int32_t aud_graph_tap_levels(AudGraph* graph, int32_t node,
+                                        uint32_t channel, AudTapLevels* out);
 
 // [control] Copies the counters.
 AUD_EXPORT int32_t aud_graph_get_stats(AudGraph* graph, AudGraphStats* stats);

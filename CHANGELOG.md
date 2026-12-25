@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.2.0 - 2026-12-25
+
+### Added
+
+- Add the node aud.graph.pan
+
+### Changed
+
+- Make the tap an ordinary node
+- Give the tap levels that miss nothing
+- Let a tap send its levels by itself
+- Describe the pan and the levels of a tap
+
 ## 1.1.0 - 2026-12-25
 
 ### Changed

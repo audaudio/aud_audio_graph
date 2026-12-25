@@ -36,7 +36,7 @@ dependencies:
     git:
       url: git@github.com:audaudio/aud_audio_graph.git
       tag_pattern: "{{version}}"
-    version: ^0.5.5
+    version: ^1.2.0
 ```
 
 ## Usage
@@ -86,8 +86,8 @@ It prints:
 Peak of the rendered chain: 0.291
 ```
 
-The example app also lists the node types of the graph with their
-parameters.
+The example app also shows the moving levels of a tap and lists the node
+types of the graph with their parameters.
 
 ## Limitations
 
@@ -148,9 +148,9 @@ The engine behind `src/aud_audio_graph.h`, built on the contracts of
 - The render function of plugin-002, `aud_graph_render`, with host buses
   and events - a request without the input buses reads silence there -, and the offline renderer over a virtual timeline.
 - The reference nodes `aud.graph.oscillator`, `aud.graph.mixer`,
-  `aud.graph.filter`, `aud.graph.channel_split`, `aud.graph.feedback` and
-  `aud.graph.tap`; `aud.core.gain` of the core is registered by the Dart
-  side. `aud.graph.channel_split` hands every channel voice message of its
+  `aud.graph.filter`, `aud.graph.channel_split`, `aud.graph.feedback`,
+  `aud.graph.tap` and `aud.graph.pan`; `aud.core.gain` of the core is
+  registered by the Dart side. `aud.graph.channel_split` hands every channel voice message of its
   event input to the event output of its MIDI channel, `ch1` to `ch16`,
   and every other event to `ch1` - e.g. to play an instrument of its own
   per MIDI channel of a plugin host. It declares
@@ -165,6 +165,36 @@ The engine behind `src/aud_audio_graph.h`, built on the contracts of
   event table, 3 × `max_events_per_block` + 768 entries: an event takes
   one entry per connection it leaves on, beyond the arena it is dropped
   and counted.
+
+### Pan, taps and gains
+
+- `aud.graph.pan` places a signal between left and right with the ramped
+  parameter `pan`, -1 to 1: a mono input at constant power, 3 dB down on
+  both sides in the middle; a stereo input as a balance, where the side the
+  sound moves away from fades and the other one stays. It reads a mono
+  source as mono only when it is created with `inputChannels: const [1]`;
+  with the default of two channels the graph spreads the source to both
+  sides first.
+- `aud.graph.tap` passes its audio through and shows it to the control
+  thread. `aud_graph_tap_read` reads the recent samples,
+  `aud_graph_tap_meter` the level of the last block,
+  `aud_graph_tap_levels` what a meter shows, per channel: the highest
+  sample since the last reading, so that no peak in between is lost; the
+  RMS over the last 300 ms; a held peak, which stays for `hold` seconds
+  (0 to 10, 1.5 by default) and then falls by 20 dB per second; and the
+  number of samples at or above `limit` (-20 to 0 dBFS, 0 by default). The
+  message `/clear` sets that number to 0 and drops the held peak.
+- One reader polls the levels of a tap: reading them starts the next peak.
+  Several readers take the messages instead: with `interval` above 0 (at
+  most 1 s, at least 1/60 s) the tap sends `/levels` per channel at that
+  rate - the channel, the peak, the RMS, the held peak and the number of
+  clipped samples, in this order. With more than eight taps poll: the
+  answers of all nodes share a queue of `reply_capacity`.
+- A document that sets `hold`, `limit` or `interval` of a tap is refused by
+  an engine before 1.2.0, which does not know them.
+- Gains: `aud.core.gain` goes up to +6 dB, `aud.graph.mixer` to +12 dB per
+  input and +12 dB for its `master`, +24 dB in all. A fader up to +10 dB
+  therefore fits an input gain of the mixer: `gain0` = 3.16.
 
 ### The resources of the process (ticket 25)
 
@@ -388,6 +418,9 @@ graph.sendEvent(osc, noteOn, at: AudTimestamp.beat(4));  // scheduled, pre-deliv
 graph.transport(const AudTransportRequest.start());
 graph.notifications.listen((n) => ...);                  // revisions, diagnostics, events, loads
 graph.readTap(tap, frames: 512);                         // the recent signal of a tap node
+final levels = graph.tapLevels(tap);                     // per channel: peak, rms, held, clipped
+graph.sendMessage(tap, AudTap.clear);                    // forgets the clipped samples
+graph.setParam(pan, AudPan.pan, -0.5, rampFrames: 240);  // half way to the left
 
 final wav = AudOfflineRenderer(graph).renderWav(frames: 48000);
 AudWavFile.write('out.wav', wav);
@@ -440,8 +473,8 @@ calls `aud_graph_render` with `graph.pointer` as the user pointer, as
 
 ## Status
 
-Version 0.5.5, before 1.0 — the API may change between minor versions.
-The engine implements ABI 0.4 of `aud_audio_core`.
+The API follows semantic versioning; the changes of each version are in the
+[changelog](CHANGELOG.md). The engine implements ABI 0.4 of `aud_audio_core`.
 
 ## Contributing
 

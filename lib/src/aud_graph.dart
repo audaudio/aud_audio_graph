@@ -26,6 +26,7 @@ import 'aud_graph_transaction.dart';
 import 'aud_graph_transport_state.dart';
 import 'aud_load.dart';
 import 'aud_node_message.dart';
+import 'aud_tap_levels.dart';
 
 // #############################################################################
 /// The audio graph engine (ticket 19, S2): persistent node instances
@@ -437,6 +438,13 @@ abstract interface class AudGraph {
   /// The peak and root mean square of the last block [tap] saw on
   /// [channel].
   ({double peak, double rms}) tapMeter(AudNode tap, {int channel = 0});
+
+  /// The levels of [tap], one entry per channel: the highest peak since the
+  /// last call, the average, the held peak and the clipped samples. The
+  /// call starts the peaks again, so a tap has one reader: two of them take
+  /// the peaks from each other. `AudTap` names the parameters and the
+  /// message that go with it.
+  List<AudTapLevels> tapLevels(AudNode tap);
 
   /// A snapshot of the counters.
   AudGraphStats get stats;

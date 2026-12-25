@@ -581,17 +581,11 @@ class Compiler {
       inputBindings_[i].push_back(binding);
     }
     Job job;
-    job.kind = instance->builtin == Builtin::tap ? JobKind::tap : JobKind::node;
+    job.kind = JobKind::node;
     job.node = i;
     const uint32_t index = jobIndex();
     for (uint32_t binding : inputBindings_[i]) touch(binding, index, false);
     for (uint32_t binding : outputBindings_[i]) touch(binding, index, true);
-    if (instance->builtin == Builtin::tap) {
-      job.srcRef = program_->bindings[inputBindings_[i][0]].ref;
-      job.srcChannels = instance->inputChannels[0];
-      job.dstRef = program_->bindings[outputBindings_[i][0]].ref;
-      job.dstChannels = instance->outputChannels[0];
-    }
     program_->jobs.push_back(job);
   }
 

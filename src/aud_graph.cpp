@@ -22,6 +22,7 @@
 #include "aud_clock.h"
 #include "aud_graph_internal.hpp"
 #include "aud_graph_resources.hpp"
+#include "aud_graph_tap.hpp"
 #include "aud_graph_watchdog.hpp"
 #include "aud_transport.h"
 
@@ -35,8 +36,8 @@ namespace aud {
 namespace {
 
 // ............................................................................
-// The built-in node types: the feedback node and the tap have no vtable,
-// the engine renders them itself.
+// The built-in node type: the feedback node has no vtable, the engine
+// renders it itself.
 
 const AudBusDescriptor kFeedbackInputs[] = {
     {sizeof(AudBusDescriptor), "in", "Input", AUD_BUS_MAIN, 1, kMaxChannels,
@@ -62,41 +63,6 @@ const AudNodeDescriptor kFeedbackDescriptor = {
     1,
     kFeedbackInputs,
     kFeedbackOutputs,
-    0,
-    0,
-    nullptr,
-    nullptr,
-    0,
-    0,
-    nullptr,
-    nullptr,
-    nullptr,
-};
-
-const AudBusDescriptor kTapInputs[] = {
-    {sizeof(AudBusDescriptor), "in", "Input", AUD_BUS_MAIN, 1, kMaxChannels,
-     2},
-};
-
-const AudBusDescriptor kTapOutputs[] = {
-    {sizeof(AudBusDescriptor), "out", "Output", AUD_BUS_MAIN | AUD_BUS_OPTIONAL,
-     1, kMaxChannels, 2},
-};
-
-const AudNodeDescriptor kTapDescriptor = {
-    sizeof(AudNodeDescriptor),
-    AUD_ABI_VERSION_MAJOR,
-    AUD_ABI_VERSION_MINOR,
-    1,
-    AUD_GRAPH_TAP_TYPE_ID,
-    "Tap",
-    "Audanika",
-    AUD_NODE_CAP_VARIABLE_BLOCK,
-    0,
-    1,
-    1,
-    kTapInputs,
-    kTapOutputs,
     0,
     0,
     nullptr,
@@ -666,24 +632,6 @@ int32_t prepareInstance(AudGraph* graph, NodeInstance* instance) {
     instance->latency = 0;
     return AUD_OK;
   }
-  if (instance->builtin == Builtin::tap) {
-    TapState& tap = instance->tap;
-    tap.channels = instance->inputChannels[0];
-    tap.ringFrames = std::max(maxFrames * 2, kMinTapRingFrames);
-    const size_t samples = static_cast<size_t>(tap.ringFrames) * tap.channels;
-    tap.ring.reset(new std::atomic<float>[samples]);
-    for (size_t i = 0; i < samples; ++i) {
-      tap.ring[i].store(0.0f, std::memory_order_relaxed);
-    }
-    tap.writePos.store(0, std::memory_order_relaxed);
-    for (uint32_t c = 0; c < kMaxChannels; ++c) {
-      tap.peak[c].store(0, std::memory_order_relaxed);
-      tap.rms[c].store(0, std::memory_order_relaxed);
-    }
-    instance->latency = 0;
-    instance->tail = 0;
-    return AUD_OK;
-  }
   AudPrepareInfo info{};
   info.struct_size = sizeof(AudPrepareInfo);
   info.max_frames = maxFrames;
@@ -1120,7 +1068,6 @@ AUD_EXPORT AudGraph* aud_graph_create(const AudGraphConfig* config) {
                     hostReport,
                     hostEmitMessage};
   graph->types.push_back(&kFeedbackDescriptor);
-  graph->types.push_back(&kTapDescriptor);
   if (registerReferenceNodes(&graph->hostApi) != AUD_OK) {
     delete graph;
     return nullptr;
@@ -1370,8 +1317,6 @@ AUD_EXPORT int32_t aud_graph_create_node(AudGraph* graph, const char* type_id,
       return AUD_ERROR_FORMAT;
     }
     instance->delayFrames = c.delay_frames;
-  } else if (type == &kTapDescriptor) {
-    instance->builtin = Builtin::tap;
   }
   // The handle exists before the package creates and prepares the node, so
   // that a load it begins meanwhile carries its node (ticket 25). A node
@@ -2034,49 +1979,49 @@ AUD_EXPORT int32_t aud_graph_take_notifications(AudGraph* graph,
   return static_cast<int32_t>(count);
 }
 
+// The tap behind a handle; NULL with the error written.
+static Tap* tapOf(AudGraph* graph, int32_t node, int32_t* error) {
+  NodeInstance* instance = instanceOf(graph, node);
+  if (instance == nullptr) {
+    *error = AUD_ERROR_NOT_FOUND;
+    return nullptr;
+  }
+  if (instance->descriptor != &tapDescriptor()) {
+    *error = AUD_ERROR_INVALID_ARGUMENT;
+    return nullptr;
+  }
+  return static_cast<Tap*>(instance->instance);
+}
+
 AUD_EXPORT int32_t aud_graph_tap_read(AudGraph* graph, int32_t node,
                                       uint32_t channel, float* out,
                                       uint32_t frames) {
-  NodeInstance* instance = instanceOf(graph, node);
-  if (instance == nullptr) return AUD_ERROR_NOT_FOUND;
-  if (instance->builtin != Builtin::tap || out == nullptr) {
-    return AUD_ERROR_INVALID_ARGUMENT;
-  }
-  TapState& tap = instance->tap;
-  if (channel >= tap.channels || frames > tap.ringFrames) {
-    return AUD_ERROR_INVALID_ARGUMENT;
-  }
-  // A seqlock: the generation is odd while the realtime thread writes.
-  for (uint32_t attempt = 0; attempt < kTapReadAttempts; ++attempt) {
-    const uint32_t before = tap.generation.load(std::memory_order_acquire);
-    if (before & 1) continue;
-    const uint32_t writePos = tap.writePos.load(std::memory_order_relaxed);
-    const std::atomic<float>* ring =
-        tap.ring.get() + static_cast<size_t>(channel) * tap.ringFrames;
-    for (uint32_t i = 0; i < frames; ++i) {
-      const uint32_t position =
-          (writePos + tap.ringFrames - frames + i) % tap.ringFrames;
-      out[i] = ring[position].load(std::memory_order_relaxed);
-    }
-    std::atomic_thread_fence(std::memory_order_acquire);
-    if (tap.generation.load(std::memory_order_acquire) == before) return AUD_OK;
-  }
-  return AUD_ERROR_FAILED;
+  int32_t error = AUD_OK;
+  const Tap* tap = tapOf(graph, node, &error);
+  if (tap == nullptr) return error;
+  if (out == nullptr) return AUD_ERROR_INVALID_ARGUMENT;
+  return tap->read(channel, out, frames);
 }
 
 AUD_EXPORT int32_t aud_graph_tap_meter(AudGraph* graph, int32_t node,
                                        uint32_t channel, float* peak,
                                        float* rms) {
-  NodeInstance* instance = instanceOf(graph, node);
-  if (instance == nullptr) return AUD_ERROR_NOT_FOUND;
-  if (instance->builtin != Builtin::tap || peak == nullptr || rms == nullptr) {
+  int32_t error = AUD_OK;
+  const Tap* tap = tapOf(graph, node, &error);
+  if (tap == nullptr) return error;
+  if (peak == nullptr || rms == nullptr) return AUD_ERROR_INVALID_ARGUMENT;
+  return tap->meter(channel, peak, rms);
+}
+
+AUD_EXPORT int32_t aud_graph_tap_levels(AudGraph* graph, int32_t node,
+                                        uint32_t channel, AudTapLevels* out) {
+  int32_t error = AUD_OK;
+  Tap* tap = tapOf(graph, node, &error);
+  if (tap == nullptr) return error;
+  if (out == nullptr || out->struct_size < sizeof(AudTapLevels)) {
     return AUD_ERROR_INVALID_ARGUMENT;
   }
-  const TapState& tap = instance->tap;
-  if (channel >= tap.channels) return AUD_ERROR_INVALID_ARGUMENT;
-  *peak = tap.peak[channel].load(std::memory_order_acquire);
-  *rms = tap.rms[channel].load(std::memory_order_acquire);
-  return AUD_OK;
+  return tap->levels(channel, out);
 }
 
 AUD_EXPORT int32_t aud_graph_get_stats(AudGraph* graph, AudGraphStats* stats) {

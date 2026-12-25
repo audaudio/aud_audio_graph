@@ -64,6 +64,7 @@ void main() {
         'aud.graph.mixer',
         'aud.graph.filter',
         'aud.graph.channel_split',
+        'aud.graph.pan',
         'aud.core.gain',
       ]);
       expect(graph.nodeType('aud.graph.filter')?.params.length, 3);
@@ -745,6 +746,58 @@ void main() {
         throwsA(isA<AudGraphException>()),
       );
       expect(() => graph.tapMeter(osc), throwsA(isA<AudGraphException>()));
+    });
+
+    test('reads the levels of a tap per channel', () {
+      final osc = oscillator();
+      final tap = graph.createNode(AudTap.typeId);
+      graph.transaction((tx) {
+        tx.connect(osc, tap);
+        tx.connect(tap, graph.io);
+      });
+      graph.setParam(tap, AudTap.limit, -20);
+      graph.start();
+      render(14400);
+      final levels = graph.tapLevels(tap);
+      expect(levels.map((l) => l.channel), [0, 1]);
+      for (final level in levels) {
+        expect(level.peak, closeTo(0.5, 0.01));
+        expect(level.rms, closeTo(0.35, 0.01));
+        expect(level.held, closeTo(0.5, 0.01));
+        expect(level.isClipped, isTrue);
+      }
+      expect(graph.tapLevels(tap).map((l) => l.peak), [0, 0]);
+      graph.setParam(tap, AudTap.limit, 0);
+      graph.setParam(tap, AudTap.hold, 0);
+      graph.sendMessage(tap, AudTap.clear);
+      render(256);
+      expect(graph.tapLevels(tap).map((l) => l.clipped), [0, 0]);
+      expect(() => graph.tapLevels(osc), throwsA(isA<AudGraphException>()));
+    });
+
+    test('receives the levels a tap sends', () async {
+      final osc = oscillator();
+      final tap = graph.createNode(AudTap.typeId, inputChannels: const [1]);
+      graph.transaction((tx) {
+        tx.connect(osc, tap);
+        tx.connect(tap, graph.io);
+      });
+      graph.setParam(tap, AudTap.interval, 1 / 60);
+      graph.start();
+      final messages = <AudNodeMessage>[];
+      final subscription = graph.messages.listen(messages.add);
+      render(4800);
+      graph.pump();
+      await subscription.cancel();
+      expect(messages, hasLength(6));
+      for (final message in messages) {
+        expect(message.node, tap.handle);
+        final levels = AudTapLevels.fromMessage(message)!;
+        expect(levels.channel, 0);
+        expect(levels.peak, closeTo(0.5, 0.01));
+        expect(levels.held, closeTo(0.5, 0.01));
+        expect(levels.isClipped, isFalse);
+      }
     });
 
     group('state, tail and assets', () {

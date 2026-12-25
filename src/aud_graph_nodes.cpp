@@ -6,8 +6,9 @@
 
 // The reference nodes of the graph (plan of ticket 17, S2): a test
 // oscillator that plays notes, a mixer with a gain per input, a
-// state-variable filter and, since ticket 37, a channel split that hands
-// each MIDI channel to an event output of its own. They are ordinary ABI
+// state-variable filter, a tap that shows its signal to the control thread
+// (aud_graph_tap.hpp), a pan and, since ticket 37, a channel split that
+// hands each MIDI channel to an event output of its own. They are ordinary ABI
 // nodes on AudNodeBase of aud_audio_core, registered through the host api
 // like the nodes of any DSP package, so they exercise the contract the
 // packages build on.
@@ -17,6 +18,7 @@
 #include <cstdint>
 
 #include "aud_graph_internal.hpp"
+#include "aud_graph_tap.hpp"
 #include "aud_node_base.hpp"
 #include "aud_ump.h"
 
@@ -504,12 +506,175 @@ const AudNodeDescriptor kChannelSplitDescriptor = {
     &kChannelSplitVTable,
 };
 
+// ............................................................................
+// aud.graph.tap: see aud_graph_tap.hpp.
+
+const AudBusDescriptor kTapInputs[] = {
+    {sizeof(AudBusDescriptor), "in", "Input", AUD_BUS_MAIN, 1, kMaxChannels,
+     2},
+};
+
+const AudBusDescriptor kTapOutputs[] = {
+    {sizeof(AudBusDescriptor), "out", "Output", AUD_BUS_MAIN | AUD_BUS_OPTIONAL,
+     1, kMaxChannels, 2},
+};
+
+const AudEventPortDescriptor kTapEventInputs[] = {
+    {sizeof(AudEventPortDescriptor), "events", "Events",
+     AUD_EVENT_PORT_CONTROL, 0},
+};
+
+const AudParamDescriptor kTapParams[] = {
+    {sizeof(AudParamDescriptor), "hold", "Hold", "s", 0.0f, 10.0f,
+     kDefaultTapHold, 0, 0, 0},
+    {sizeof(AudParamDescriptor), "limit", "Limit", "dBFS", -20.0f, 0.0f, 0.0f,
+     0, 0, 0},
+    {sizeof(AudParamDescriptor), "interval", "Interval", "s", 0.0f, 1.0f, 0.0f,
+     0, 0, 0},
+};
+
+const AudNodeVTable kTapVTable = AudNodeVTableFor<Tap>::vtable();
+
+const AudNodeDescriptor kTapDescriptor = {
+    sizeof(AudNodeDescriptor),
+    AUD_ABI_VERSION_MAJOR,
+    AUD_ABI_VERSION_MINOR,
+    1,
+    AUD_GRAPH_TAP_TYPE_ID,
+    "Tap",
+    "Audanika",
+    AUD_NODE_CAP_VARIABLE_BLOCK | AUD_NODE_CAP_EVENTS | AUD_NODE_CAP_MESSAGES,
+    0,
+    1,
+    1,
+    kTapInputs,
+    kTapOutputs,
+    1,
+    0,
+    kTapEventInputs,
+    nullptr,
+    3,
+    0,
+    kTapParams,
+    nullptr,
+    &kTapVTable,
+};
+
+// ............................................................................
+// aud.graph.pan: places a mono signal between left and right at constant
+// power, 3 dB down on both sides in the middle, and balances a stereo
+// signal: the side the sound moves away from fades, the other stays, and
+// nothing moves from one side to the other.
+
+class Pan : public AudNodeBase {
+ public:
+  Pan(const AudNodeDescriptor*, const AudHostApi*) : AudNodeBase(1) {
+    setParam(AUD_PAN_PARAM_PAN, 0.0f);
+  }
+
+ protected:
+  void renderRange(const AudProcessContext& context, uint32_t offset,
+                   uint32_t frames) override {
+    if (context.num_input_buses < 1 || context.num_output_buses < 1) return;
+    const AudAudioBus& in = context.inputs[0];
+    const AudAudioBus& out = context.outputs[0];
+    if (in.num_channels < 1 || out.num_channels < 2) return;
+    const bool mono = in.num_channels == 1;
+    const float* inLeft = in.channels[0] + offset;
+    const float* inRight = mono ? inLeft : in.channels[1] + offset;
+    float* outLeft = out.channels[0] + offset;
+    float* outRight = out.channels[1] + offset;
+    const AudParamRamp& place = ramp(AUD_PAN_PARAM_PAN);
+    const uint32_t moving = std::min(frames, place.remaining());
+    for (uint32_t i = 0; i < moving; ++i) {
+      const Sides sides = sidesAt(
+          place.value() + place.step() * static_cast<float>(i), mono);
+      outLeft[i] = inLeft[i] * sides.left;
+      outRight[i] = inRight[i] * sides.right;
+    }
+    if (moving == frames) return;
+    const Sides sides = sidesAt(place.target(), mono);
+    for (uint32_t i = moving; i < frames; ++i) {
+      outLeft[i] = inLeft[i] * sides.left;
+      outRight[i] = inRight[i] * sides.right;
+    }
+  }
+
+ private:
+  // The factors of both sides.
+  struct Sides {
+    float left;
+    float right;
+  };
+
+  // Both laws are written with sines from 0, so that the side the sound
+  // left is exactly silent at the end of the way.
+  static Sides sidesAt(float pan, bool mono) {
+    const double place =
+        std::min(1.0, std::max(-1.0, static_cast<double>(pan)));
+    if (mono) {
+      return {static_cast<float>(std::sin((1.0 - place) * kTwoPi / 8.0)),
+              static_cast<float>(std::sin((1.0 + place) * kTwoPi / 8.0))};
+    }
+    const float faded = static_cast<float>(
+        std::sin((1.0 - std::fabs(place)) * kTwoPi / 4.0));
+    return place > 0 ? Sides{faded, 1.0f} : Sides{1.0f, faded};
+  }
+};
+
+const AudBusDescriptor kPanInputs[] = {
+    {sizeof(AudBusDescriptor), "in", "Input", AUD_BUS_MAIN, 1, 2, 2},
+};
+
+const AudBusDescriptor kPanOutputs[] = {
+    {sizeof(AudBusDescriptor), "out", "Output", AUD_BUS_MAIN, 2, 2, 2},
+};
+
+const AudEventPortDescriptor kPanEventInputs[] = {
+    {sizeof(AudEventPortDescriptor), "events", "Events",
+     AUD_EVENT_PORT_CONTROL, 0},
+};
+
+const AudParamDescriptor kPanParams[] = {
+    {sizeof(AudParamDescriptor), "pan", "Pan", "", -1.0f, 1.0f, 0.0f,
+     AUD_PARAM_AUTOMATABLE | AUD_PARAM_RAMPED, 0, 0},
+};
+
+const AudNodeVTable kPanVTable = AudNodeVTableFor<Pan>::vtable();
+
+const AudNodeDescriptor kPanDescriptor = {
+    sizeof(AudNodeDescriptor),
+    AUD_ABI_VERSION_MAJOR,
+    AUD_ABI_VERSION_MINOR,
+    1,
+    AUD_GRAPH_PAN_TYPE_ID,
+    "Pan",
+    "Audanika",
+    AUD_NODE_CAP_IN_PLACE | AUD_NODE_CAP_VARIABLE_BLOCK | AUD_NODE_CAP_EVENTS,
+    0,
+    1,
+    1,
+    kPanInputs,
+    kPanOutputs,
+    1,
+    0,
+    kPanEventInputs,
+    nullptr,
+    1,
+    0,
+    kPanParams,
+    nullptr,
+    &kPanVTable,
+};
+
 }  // namespace
+
+const AudNodeDescriptor& tapDescriptor() { return kTapDescriptor; }
 
 int32_t registerReferenceNodes(const AudHostApi* host) {
   const AudNodeDescriptor* descriptors[] = {
-      &kOscillatorDescriptor, &kMixerDescriptor, &kFilterDescriptor,
-      &kChannelSplitDescriptor};
+      &kTapDescriptor, &kOscillatorDescriptor, &kMixerDescriptor,
+      &kFilterDescriptor, &kChannelSplitDescriptor, &kPanDescriptor};
   for (const AudNodeDescriptor* descriptor : descriptors) {
     const int32_t result = host->register_node_type(host->host, descriptor);
     if (result != AUD_OK) return result;
