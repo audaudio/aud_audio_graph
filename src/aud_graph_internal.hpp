@@ -64,10 +64,8 @@ constexpr size_t kRetiredPrograms = 8;
 constexpr uint32_t kMaxChannels = 64;
 // The longest delay line in frames an alignment edge may need.
 constexpr uint32_t kMaxAlignmentFrames = 1u << 20;
-// The least frames a tap keeps: 8192 are 170 ms at 48 kHz, enough for a
-// scope that reads once per frame of the UI.
-constexpr uint32_t kMinTapRingFrames = 8192;
-// Retries of a tap read while the realtime thread writes the ring.
+// Retries of a read of the ring of a tap, or of the timing, while the
+// realtime thread writes it.
 constexpr uint32_t kTapReadAttempts = 16;
 // No reset waits for a node.
 constexpr uint32_t kNoReset = UINT32_MAX;
@@ -250,21 +248,7 @@ struct ControlNotification {
 // ............................................................................
 // Nodes and edges
 
-enum class Builtin : uint8_t { none, feedback, tap };
-
-// The state of a tap node, read by the control thread. The ring and its
-// write position are relaxed atomics: the control thread reads them while
-// the realtime thread writes, the generation (a seqlock) tells a torn read
-// apart; plain floats there were a data race (ticket 20, ThreadSanitizer).
-struct TapState {
-  uint32_t channels = 0;
-  uint32_t ringFrames = 0;
-  std::unique_ptr<std::atomic<float>[]> ring;  // channels x ringFrames
-  std::atomic<uint32_t> writePos{0};
-  std::atomic<uint32_t> generation{0};
-  std::atomic<float> peak[kMaxChannels];
-  std::atomic<float> rms[kMaxChannels];
-};
+enum class Builtin : uint8_t { none, feedback };
 
 // Re-blocks a node without AUD_NODE_CAP_VARIABLE_BLOCK (graph-002): the
 // inner process sees blocks of exactly `blockSize` frames; the output lags
@@ -310,8 +294,6 @@ struct NodeInstance {
   uint32_t delayFrames = 0;
   std::vector<float> delayLine;  // channels x delayFrames
   uint32_t delayPos = 0;
-  // Tap.
-  TapState tap;
   // Realtime thread.
   uint32_t rtIndex = UINT32_MAX;  // index in the adopted program
   NoteTracker notes;
@@ -413,7 +395,6 @@ enum class JobKind : uint8_t {
   node,
   feedbackRead,
   feedbackWrite,
-  tap,
 };
 
 // A step of the render program.

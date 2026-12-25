@@ -6,7 +6,8 @@
 
 // The reference nodes of the graph (plan of ticket 17, S2): a test
 // oscillator that plays notes, a mixer with a gain per input, a
-// state-variable filter and, since ticket 37, a channel split that hands
+// state-variable filter, a tap that shows its signal to the control thread
+// (aud_graph_tap.hpp) and, since ticket 37, a channel split that hands
 // each MIDI channel to an event output of its own. They are ordinary ABI
 // nodes on AudNodeBase of aud_audio_core, registered through the host api
 // like the nodes of any DSP package, so they exercise the contract the
@@ -17,6 +18,7 @@
 #include <cstdint>
 
 #include "aud_graph_internal.hpp"
+#include "aud_graph_tap.hpp"
 #include "aud_node_base.hpp"
 #include "aud_ump.h"
 
@@ -504,12 +506,54 @@ const AudNodeDescriptor kChannelSplitDescriptor = {
     &kChannelSplitVTable,
 };
 
+// ............................................................................
+// aud.graph.tap: see aud_graph_tap.hpp.
+
+const AudBusDescriptor kTapInputs[] = {
+    {sizeof(AudBusDescriptor), "in", "Input", AUD_BUS_MAIN, 1, kMaxChannels,
+     2},
+};
+
+const AudBusDescriptor kTapOutputs[] = {
+    {sizeof(AudBusDescriptor), "out", "Output", AUD_BUS_MAIN | AUD_BUS_OPTIONAL,
+     1, kMaxChannels, 2},
+};
+
+const AudNodeVTable kTapVTable = AudNodeVTableFor<Tap>::vtable();
+
+const AudNodeDescriptor kTapDescriptor = {
+    sizeof(AudNodeDescriptor),
+    AUD_ABI_VERSION_MAJOR,
+    AUD_ABI_VERSION_MINOR,
+    1,
+    AUD_GRAPH_TAP_TYPE_ID,
+    "Tap",
+    "Audanika",
+    AUD_NODE_CAP_VARIABLE_BLOCK,
+    0,
+    1,
+    1,
+    kTapInputs,
+    kTapOutputs,
+    0,
+    0,
+    nullptr,
+    nullptr,
+    0,
+    0,
+    nullptr,
+    nullptr,
+    &kTapVTable,
+};
+
 }  // namespace
+
+const AudNodeDescriptor& tapDescriptor() { return kTapDescriptor; }
 
 int32_t registerReferenceNodes(const AudHostApi* host) {
   const AudNodeDescriptor* descriptors[] = {
-      &kOscillatorDescriptor, &kMixerDescriptor, &kFilterDescriptor,
-      &kChannelSplitDescriptor};
+      &kTapDescriptor, &kOscillatorDescriptor, &kMixerDescriptor,
+      &kFilterDescriptor, &kChannelSplitDescriptor};
   for (const AudNodeDescriptor* descriptor : descriptors) {
     const int32_t result = host->register_node_type(host->host, descriptor);
     if (result != AUD_OK) return result;
