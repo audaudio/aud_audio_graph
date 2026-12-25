@@ -152,7 +152,7 @@ Die Engine hinter `src/aud_audio_graph.h`, gebaut auf den Verträgen von
   registrierte Transport-Provider; der Snapshot eines Plugin-Hosts hat
   Vorrang.
 - Die Render-Funktion von plugin-002, `aud_graph_render`, mit Host-Bussen
-  und Events, und der Offline-Renderer über einer virtuellen Zeitachse.
+  und Events - eine Anfrage ohne die Eingangsbusse liest dort Stille -, und der Offline-Renderer über einer virtuellen Zeitachse.
 - Die Referenzknoten `aud.graph.oscillator`, `aud.graph.mixer`,
   `aud.graph.filter`, `aud.graph.channel_split`, `aud.graph.feedback` und
   `aud.graph.tap`; `aud.core.gain` des Cores registriert die Dart-Seite.
@@ -403,6 +403,8 @@ final revision = graph.transaction((tx) {
 });
 graph.start();
 await graph.adopted(revision);                           // the realtime thread runs it
+graph.fadeOutput(audible: false);                        // over fadeFrames; the graph renders on
+print(graph.outputAudible);                              // what was asked for last
 graph.sendEvent(osc, noteOn, at: AudTimestamp.beat(4));  // scheduled, pre-delivered by its lead
 graph.transport(const AudTransportRequest.start());
 graph.notifications.listen((n) => ...);                  // revisions, diagnostics, events, loads

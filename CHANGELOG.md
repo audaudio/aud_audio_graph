@@ -6,8 +6,9 @@
 
 - Fade the output on demand, render without an input
 - Name the output fades in the index
+- Document the fade of the output
 
-index.jsonc names the fades on demand and renders without inputs
+README and blog post on fadeOutput and renders without an input
 
 ### Fixed
 
