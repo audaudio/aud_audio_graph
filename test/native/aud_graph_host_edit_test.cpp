@@ -55,7 +55,7 @@ struct Host {
   uint32_t revision = 0;
 
   explicit Host(Fixture& f, const char* base = nullptr, uint64_t limit = 0) {
-    AudHostOptions options{sizeof(AudHostOptions), base, limit};
+    AudHostOptions options{sizeof(AudHostOptions), base, limit, nullptr, nullptr};
     host = aud_host_create(f.graph, &options);
   }
   ~Host() { aud_host_destroy(host); }
@@ -280,6 +280,55 @@ AUD_TEST(host_edit_keeps_the_assets_that_are_used) {
   AUD_CHECK(h.edit(listOf({asset("song", "other.txt"),
                            text("one", "file", "plain")})) == AUD_OK);
   AUD_CHECK(one->file == "plain" && aud_host_num_assets(h.host) == 1);
+}
+
+AUD_TEST(host_finds_assets_at_the_places_of_its_program) {
+  Folder shared;
+  Folder base;
+  struct Places {
+    std::string folder;
+    std::string found;
+    static const char* resolve(void* user, const char* path) {
+      auto* places = static_cast<Places*>(user);
+      if (std::strncmp(path, "shared:", 7) != 0) return nullptr;
+      places->found = places->folder + "/" + (path + 7);
+      return places->found.c_str();
+    }
+  };
+  Places places{shared.path, ""};
+  Fixture f;
+  AudHostOptions options{sizeof(AudHostOptions), base.path.c_str(), 0,
+                         Places::resolve, &places};
+  AudHost* host = aud_host_create(f.graph, &options);
+  const std::string edits =
+      listOf({asset("a", "shared:song.txt"), asset("b", "other.txt"),
+              constant("one", 0.5f, "\"file\": \"asset:a\"")});
+  AUD_CHECK(aud_host_edit(host, edits.data(), edits.size(), nullptr) == AUD_OK);
+  Preset* one = g_lastPreset;
+  AUD_CHECK(one->file == shared.path + "/song.txt");
+  const std::string missing = listOf({asset("c", "shared:none.txt")});
+  AUD_CHECK(aud_host_edit(host, missing.data(), missing.size(), nullptr) ==
+            AUD_ERROR_NOT_FOUND);
+  // The document keeps the name of the place, also after a relink.
+  AUD_CHECK(aud_host_set_asset_path(host, "a", "shared:other.txt") == AUD_OK);
+  AUD_CHECK(one->file == shared.path + "/other.txt");
+  size_t size = 0;
+  aud_host_save(host, nullptr, 0, &size);
+  std::string saved(size + 1, '\0');
+  AUD_CHECK(aud_host_save(host, &saved[0], saved.size(), &size) == AUD_OK);
+  saved.resize(size);
+  AUD_CHECK(saved.find("\"shared:other.txt\"") != std::string::npos);
+  AUD_CHECK(saved.find(shared.path) == std::string::npos);
+  // Another machine has the place elsewhere.
+  Folder elsewhere;
+  Places others{elsewhere.path, ""};
+  options.resolve_user = &others;
+  Fixture g;
+  AudHost* other = aud_host_create(g.graph, &options);
+  AUD_CHECK(aud_host_load(other, saved.data(), saved.size()) == AUD_OK);
+  AUD_CHECK(g_lastPreset->file == elsewhere.path + "/other.txt");
+  aud_host_destroy(other);
+  aud_host_destroy(host);
 }
 
 AUD_TEST(host_edit_connects_events) {

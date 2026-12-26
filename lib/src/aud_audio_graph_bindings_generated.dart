@@ -2188,15 +2188,43 @@ final class AudHostOptions extends ffi.Struct {
   @ffi.Uint64()
   external int max_document_bytes;
 
+  /// Finds the assets whose paths name a place of the program that hosts, e.g.
+  /// `shared:piano.sfz`: returns the absolute path, valid until the next call,
+  /// or NULL for a path that is none of its own. [control] The document keeps
+  /// the path as it is. NULL for no such places.
+  external ffi.Pointer<
+    ffi.NativeFunction<
+      ffi.Pointer<ffi.Char> Function(
+        ffi.Pointer<ffi.Void> user,
+        ffi.Pointer<ffi.Char> path,
+      )
+    >
+  >
+  resolve_path;
+
+  external ffi.Pointer<ffi.Void> resolve_user;
+
   static ffi.Pointer<AudHostOptions> $allocate(
     ffi.Allocator $allocator, {
     required int struct_size,
     required ffi.Pointer<ffi.Char> base_directory,
     required int max_document_bytes,
+    required ffi.Pointer<
+      ffi.NativeFunction<
+        ffi.Pointer<ffi.Char> Function(
+          ffi.Pointer<ffi.Void> user,
+          ffi.Pointer<ffi.Char> path,
+        )
+      >
+    >
+    resolve_path,
+    required ffi.Pointer<ffi.Void> resolve_user,
   }) => $allocator<AudHostOptions>()
     ..ref.struct_size = struct_size
     ..ref.base_directory = base_directory
-    ..ref.max_document_bytes = max_document_bytes;
+    ..ref.max_document_bytes = max_document_bytes
+    ..ref.resolve_path = resolve_path
+    ..ref.resolve_user = resolve_user;
 }
 
 /// One parameter of the loaded document. The strings stay valid until the

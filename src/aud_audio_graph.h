@@ -1088,6 +1088,12 @@ typedef struct AudHostOptions {
   // refused with AUD_ERROR_CAPACITY, the states of the nodes not counted; 0
   // sets no limit. A document that is loaded is not measured.
   uint64_t max_document_bytes;
+  // Finds the assets whose paths name a place of the program that hosts, e.g.
+  // `shared:piano.sfz`: returns the absolute path, valid until the next call,
+  // or NULL for a path that is none of its own. [control] The document keeps
+  // the path as it is. NULL for no such places.
+  const char* (*resolve_path)(void* user, const char* path);
+  void* resolve_user;
 } AudHostOptions;
 
 // What aud_host_inspect reads from a document without a graph: its buses,

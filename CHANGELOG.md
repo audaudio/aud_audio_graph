@@ -7,12 +7,12 @@
 - Add a node that filters and shifts notes
 - Add a remote graph with the API of a local one
 
-AudGraphClient is what an app builds sound with, AudGraph and AudRemoteGraph implement it
-The headless host describes its document, times parameters and limits the length
-
 ### Changed
 
 - Edit the document of the headless host while it plays
+- Let the program that hosts name places of assets
+
+AudHostOptions.resolve_path finds paths like shared:piano.sfz, the document keeps the name
 
 ## 1.2.1 - 2026-12-26
 

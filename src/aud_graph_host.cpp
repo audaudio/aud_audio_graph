@@ -185,6 +185,8 @@ struct AudHost {
   aud::Document document;
   uint32_t revision = 0;  // of the last transaction of the host
   uint64_t maxDocumentBytes = 0;  // 0: no limit
+  const char* (*resolvePath)(void* user, const char* path) = nullptr;
+  void* resolveUser = nullptr;
   std::vector<uint32_t> refusedEdits;  // of the last list of edits
 };
 
@@ -235,9 +237,19 @@ bool isAbsolute(const std::string& path) {
   return false;
 }
 
-std::string resolvePath(const std::string& base, const std::string& path) {
-  if (base.empty() || isAbsolute(path)) return path;
-  return base + "/" + path;
+// Where the program that hosts says a path leads; empty for a path that is none
+// of its own.
+std::string ownPath(const AudHost* host, const std::string& path) {
+  if (host->resolvePath == nullptr) return {};
+  const char* own = host->resolvePath(host->resolveUser, path.c_str());
+  return own == nullptr ? std::string() : own;
+}
+
+std::string resolvePath(const AudHost* host, const std::string& path) {
+  const std::string own = ownPath(host, path);
+  if (!own.empty()) return own;
+  if (host->baseDirectory.empty() || isAbsolute(path)) return path;
+  return host->baseDirectory + "/" + path;
 }
 
 // The path relative to the base directory when it lies inside it.
@@ -868,10 +880,10 @@ bool checkBuses(AudGraph* graph, const Document& document, Error* error) {
 }
 
 // Resolves the assets and checks that every file exists.
-bool checkAssets(const std::string& base, std::vector<HostAssetEntry>* assets,
+bool checkAssets(const AudHost* host, std::vector<HostAssetEntry>* assets,
                  Error* error) {
   for (HostAssetEntry& asset : *assets) {
-    asset.resolved = resolvePath(base, asset.path);
+    asset.resolved = resolvePath(host, asset.path);
     asset.exists = fileExists(asset.resolved);
     if (!asset.exists) {
       return error->fail(AUD_ERROR_NOT_FOUND,
@@ -1364,7 +1376,7 @@ bool readAssetEdit(AudHost* host, const Json& edit, size_t place,
   }
   Document read;
   if (!readAsset(entry, &read, error) ||
-      !checkAssets(host->baseDirectory, &read.assets, error)) {
+      !checkAssets(host, &read.assets, error)) {
     return false;
   }
   const HostAssetEntry& asset = read.assets[0];
@@ -1988,7 +2000,11 @@ AUD_EXPORT AudHost* aud_host_create(AudGraph* graph,
   // one from nothing.
   host->document.inputChannels = graphBuses(graph, true);
   host->document.outputChannels = graphBuses(graph, false);
-  if (options != nullptr) host->maxDocumentBytes = options->max_document_bytes;
+  if (options != nullptr) {
+    host->maxDocumentBytes = options->max_document_bytes;
+    host->resolvePath = options->resolve_path;
+    host->resolveUser = options->resolve_user;
+  }
   if (options != nullptr && options->base_directory != nullptr) {
     host->baseDirectory = options->base_directory;
     while (host->baseDirectory.size() > 1 && host->baseDirectory.back() == '/') {
@@ -2081,7 +2097,7 @@ AUD_EXPORT int32_t aud_host_load(AudHost* host, const char* json,
   Error error;
   if (!readDocument(host->graph, root, &document, &error) ||
       !checkBuses(host->graph, document, &error) ||
-      !checkAssets(host->baseDirectory, &document.assets, &error) ||
+      !checkAssets(host, &document.assets, &error) ||
       !buildParams(&document, &error) ||
       !applyDocument(host, &document, &error)) {
     return refuse(host, error);
@@ -2351,12 +2367,14 @@ AUD_EXPORT int32_t aud_host_set_asset_path(AudHost* host, const char* id,
   if (asset == assets.end()) {
     return refuse(host, AUD_ERROR_NOT_FOUND, std::string("unknown asset ") + id);
   }
-  const std::string resolved = resolvePath(host->baseDirectory, path);
+  const std::string resolved = resolvePath(host, path);
   if (!fileExists(resolved)) {
     return refuse(host, AUD_ERROR_NOT_FOUND,
                   std::string("asset ") + id + " not found: " + resolved);
   }
-  asset->path = relativeToBase(host->baseDirectory, resolved);
+  asset->path = ownPath(host, path).empty()
+                    ? relativeToBase(host->baseDirectory, resolved)
+                    : path;
   asset->resolved = resolved;
   asset->exists = true;
   const std::string reference = std::string(kAssetPrefix) + id;

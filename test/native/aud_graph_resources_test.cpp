@@ -825,7 +825,7 @@ AUD_TEST(the_host_takes_load_ids_and_waits_for_the_loads) {
   Fixture f(0, 1);
   registerTypes(f);
   g_gate.store(false);
-  AudHostOptions options{sizeof(AudHostOptions), nullptr, 0};
+  AudHostOptions options{sizeof(AudHostOptions), nullptr, 0, nullptr, nullptr};
   AudHost* host = aud_host_create(f.graph, &options);
   const char* document =
       R"({"schema":1,"outputChannels":[1],"nodes":[{"id":"l","type":)"
