@@ -16,10 +16,12 @@
     "Compiler: topological order, feedback nodes split into reader and writer, latency alignment with the low-latency opt-out, buffer reuse by lifetime (graph-001)",
     "Realtime path: adoption of programs with fades and retirement (graph-003), parameter and event queues, time-ordered scheduler with leads, running-note tracker, lossy taps (interop-002)",
     "Time and transport: time filter feed, synthesized host time, internal transport with segments per block, registered providers (time-001)",
-    "Reference nodes aud.graph.oscillator, aud.graph.mixer, aud.graph.filter, aud.graph.feedback, aud.graph.pan (constant power for mono, balance for stereo), aud.graph.tap and aud.graph.channel_split (ticket 37): one event input, an event output per MIDI channel, other events on output 0",
+    "Reference nodes aud.graph.oscillator, aud.graph.mixer, aud.graph.filter, aud.graph.feedback, aud.graph.pan (constant power for mono, balance for stereo), aud.graph.tap and aud.graph.channel_split (ticket 37): one event input, an event output per MIDI channel, other events on output 0; aud.graph.note_map: channels, key range, shift and output channel, notes and pedals end where they began",
     "Levels of a tap: peak since the last reading, RMS over 300 ms, held peak that falls, count of clipped samples; polled with aud_graph_tap_levels and AudGraph.tapLevels or sent as /levels at an interval",
     "Headless host (plugin-002): aud_host_* loads graph documents with presets, state blobs and assets without Dart, saves the whole state, stable parameter ids (FNV-1a, 31 bits), latency, tail, events for the host",
-    "Dart: AudGraph, AudNode, AudGraphTransaction, AudGraphNotification, AudGraphDocument (JSON schema, assets), AudHost, AudOfflineRenderer, AudWavFile, AudLoad, AudNodeMessage, AudCacheUsage, AudEventSource (AudEventSourceFfi with native addresses), AudEventSourceStats, AudGraphTiming, AudGraphLoad, AudTap, AudTapLevels, AudPan",
+    "Edits of the headless host: aud_host_edit applies a JSON list as one transaction while the graph plays, refused values by place, aud_host_describe without state blobs, aud_host_node_types, a limit of the length, named places of assets (resolve_path)",
+    "AudGraphClient: the interface an app builds sound with, implemented by AudGraph and by AudRemoteGraph, which edits a graph in another process over an AudGraphLink of JSON",
+    "Dart: AudGraph, AudNode, AudGraphTransaction, AudGraphNotification, AudGraphDocument (JSON schema, assets), AudHost, AudOfflineRenderer, AudWavFile, AudLoad, AudNodeMessage, AudCacheUsage, AudEventSource (AudEventSourceFfi with native addresses), AudEventSourceStats, AudGraphTiming, AudGraphLoad, AudTap, AudTapLevels, AudPan, AudNoteMap",
     "Native tests under ASan/UBSan, RealtimeSanitizer and ThreadSanitizer with stress tests and the debug watchdog: scripts/test-native.js"
   ],
   "interfaces": {

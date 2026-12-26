@@ -11,8 +11,7 @@
 
 - Edit the document of the headless host while it plays
 - Let the program that hosts name places of assets
-
-AudHostOptions.resolve_path finds paths like shared:piano.sfz, the document keeps the name
+- Describe the edits, the remote graph and the note map
 
 ## 1.2.1 - 2026-12-26
 

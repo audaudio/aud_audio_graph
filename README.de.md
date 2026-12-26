@@ -207,6 +207,15 @@ Die Engine hinter `src/aud_audio_graph.h`, gebaut auf den Verträgen von
   bis +10 dB passt also auf eine Eingangsverstärkung des Mixers: `gain0` =
   3,16.
 
+### Der Noten-Filter
+
+`aud.graph.note_map` (`AudNoteMap` in Dart) gibt das MIDI gewählter Kanäle
+(`channels`) weiter, von den Noten nur die von `low_key` bis `high_key`, um
+`shift` Halbtöne verschoben, und legt mit `channel_out` alles auf einen Kanal.
+Note-off, Druck und Pedal folgen dem, was gedrückt wurde: Eine gehaltene Note
+endet dort, wo sie begann, auch wenn sich ein Parameter ändert. Noten jenseits der
+Tasten 0 bis 127 entfallen; Events ohne Kanal laufen unverändert durch.
+
 ### Die Ressourcen des Prozesses (Ticket 25)
 
 Die Graphen eines Prozesses teilen sich, was die Pakete für ihre Assets
@@ -389,6 +398,48 @@ final blob = graph.saveState(gainNode);                 // parks a running node
 graph.loadState(gainNode, blob);
 print(graph.outputTail);                                // AudGraph.infiniteTail if endless
 ```
+
+Das Dokument lässt sich ändern, während es spielt. `aud_host_edit` nimmt eine
+Liste von Änderungen - Knoten anlegen und entfernen, verbinden und trennen,
+dasselbe für Events, Parameter, Texte und Dateien - und wendet sie als eine
+Transaktion an: Erst wird alles geprüft, und eine Liste mit einer unpassenden
+Änderung ändert nichts. Ein Wert, den eine volle Warteschlange ablehnt, fehlt und
+wird mit dem Platz seiner Änderung genannt. `aud_host_save` schreibt danach das
+geänderte Dokument, `aud_host_describe` dasselbe ohne die Zustandsdaten und ohne
+einen Knoten anzuhalten. Mit `resolve_path` in `AudHostOptions` gibt das
+Programm einem Ort einen Namen, etwa `shared:piano.sfz`, den das Dokument behält.
+
+```dart
+final result = host.edit([
+  {'op': 'create', 'node': {'id': 'low', 'type': 'aud.graph.filter'}},
+  {'op': 'connect', 'from': 'osc', 'to': 'low'},
+  {'op': 'param', 'node': 'low', 'param': 'cutoff', 'value': 400},
+]);
+print(result.revision);                                 // adopted with a later block
+```
+
+### Eine Schnittstelle für einen Graphen hier und anderswo
+
+`AudGraphClient` ist der Teil eines Graphen, mit dem eine App ihren Klang baut:
+Knoten, Transaktionen, Parameter, Texte, Nachrichten. `AudGraph` erfüllt ihn für
+den Graphen dieses Prozesses, `AudRemoteGraph` für einen in einem anderen Prozess,
+etwa in einem Plugin, über einen `AudGraphLink`, der JSON in beide Richtungen
+trägt. Code gegen `AudGraphClient` läuft auf beiden.
+
+```dart
+final graph = await AudRemoteGraph.open(link);
+final filter = graph.createNode('aud.graph.filter', name: 'filter');
+final revision = graph.transaction((tx) => tx.connect(filter, graph.io));
+await graph.adopted(revision);                          // or throws what the other side refused
+graph.errors.listen(print);                             // errors nobody awaited
+```
+
+Der entfernte Graph antwortet aus seiner Kopie des Dokuments und prüft Typen,
+Busse und Bereiche, bevor er sendet. Was die andere Seite ablehnt, wird
+zurückgenommen; die Änderungen dahinter bleiben. Als Zeit kennt er nur die
+Sample-Position des anderen Graphen. Einen Fehler, den erst das Übersetzen
+findet, etwa einen Kreis, liefert `adopted`; `AudGraph` wirft ihn aus
+`transaction`.
 
 ### Der Realtime-Vertrag unter Test
 
