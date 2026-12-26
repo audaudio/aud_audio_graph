@@ -11,6 +11,7 @@ import 'package:aud_audio_core/aud_audio_core.dart';
 
 import 'aud_cache_usage.dart';
 import 'aud_event_source.dart';
+import 'aud_graph_client.dart';
 import 'aud_graph_document.dart';
 import 'aud_graph_factory_stub.dart'
     if (dart.library.ffi) 'aud_graph_factory_native.dart'
@@ -45,7 +46,7 @@ import 'aud_tap_levels.dart';
 /// The platform-neutral API: on native platforms the graph is an
 /// `AudGraphFfi` of `aud_audio_graph_ffi.dart`; the web has no graph until
 /// S5.
-abstract interface class AudGraph {
+abstract interface class AudGraph implements AudGraphClient {
   /// Creates a graph in the created state.
   ///
   /// - [sampleRate] the sample rate in Hz
@@ -111,6 +112,7 @@ abstract interface class AudGraph {
   List<int> get outputChannels;
 
   /// The graph itself as a node: the handle 0.
+  @override
   AudNode get io;
 
   /// The OSC router the nodes of the graph are registered with.
@@ -129,18 +131,21 @@ abstract interface class AudGraph {
   bool get isDisposed;
 
   /// The registered node types.
+  @override
   List<AudNodeDescriptor> get nodeTypes;
 
   /// The node type [typeId], or null.
   AudNodeDescriptor? nodeType(String typeId);
 
   /// The live nodes in creation order.
+  @override
   List<AudNode> get nodes;
 
   /// The live node with [handle], or null.
   AudNode? node(int handle);
 
   /// The live node named [name], or null; [io] for the graph's own name.
+  @override
   AudNode? nodeNamed(String name);
 
   /// Creates and prepares an instance of [typeId]; it renders from the
@@ -151,6 +156,7 @@ abstract interface class AudGraph {
   ///   takes the type's defaults
   /// - [delayFrames] the delay of a feedback node; 0 takes the largest block
   /// - [preset] parameters and string settings applied at once
+  @override
   AudNode createNode(
     String typeId, {
     String? name,
@@ -186,27 +192,34 @@ abstract interface class AudGraph {
   /// Adds [asset]: its path, resolved against [baseDirectory] (or the
   /// working directory), must name an existing file; throws an
   /// [ArgumentError] otherwise. String settings name it `asset:<id>`.
+  @override
   void addAsset(AudGraphAsset asset, {String? baseDirectory});
 
   /// The parameters set from Dart for [node], by id.
+  @override
   Map<String, double> paramsOf(AudNode node);
 
   /// The string settings set from Dart for [node], by id.
+  @override
   Map<String, String> stringsOf(AudNode node);
 
   /// The audio connections of the published topology.
+  @override
   List<AudConnection> get connections;
 
   /// The event connections of the published topology.
+  @override
   List<AudEventConnection> get eventConnections;
 
   /// Runs [edits] inside a transaction and commits them as one revision;
   /// returns the revision. When an edit or the commit fails the
   /// transaction is rolled back and the error rethrown.
+  @override
   int transaction(void Function(AudGraphTransaction transaction) edits);
 
   /// Completes once the realtime thread has adopted [revision] or a later
   /// one, or when the graph is disposed.
+  @override
   Future<void> adopted(int revision);
 
   /// The revision the realtime thread adopted last.
@@ -230,6 +243,7 @@ abstract interface class AudGraph {
   /// Sets a parameter of [node]: [param] is its index or its id. An
   /// immediate [at] takes the parameter queue, any other time travels as a
   /// parameter event; [rampFrames] ramps the change.
+  @override
   void setParam(
     AudNode node,
     Object param,
@@ -287,6 +301,7 @@ abstract interface class AudGraph {
   /// of the load the node started on a worker thread (ticket 25), which
   /// [loadEnded] awaits, or 0 when the node applied the setting at once - a
   /// node that loads on the calling thread blocks it meanwhile.
+  @override
   int setString(AudNode node, Object key, String value);
 
   // ...........................................................................
@@ -339,6 +354,7 @@ abstract interface class AudGraph {
   /// address without a leading slash, the codes of [sendEvent] otherwise;
   /// an [ArgumentError] for an argument a node message cannot carry, e.g. a
   /// timetag.
+  @override
   void sendMessage(
     AudNode node,
     AudOscMessage message, {
@@ -347,6 +363,7 @@ abstract interface class AudGraph {
   });
 
   /// The messages the nodes sent, as [pump] takes them.
+  @override
   Stream<AudNodeMessage> get messages;
 
   // ...........................................................................
@@ -484,5 +501,6 @@ abstract interface class AudGraph {
   /// parameters and strings set from Dart and - with [includeState] - the
   /// state blobs of the nodes that save one, the published connections and
   /// the transport.
+  @override
   AudGraphDocument toDocument({String name = '', bool includeState = true});
 }

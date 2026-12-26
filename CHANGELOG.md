@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.3.0 - 2026-12-26
+
+### Added
+
+- Add a node that filters and shifts notes
+- Add a remote graph with the API of a local one
+
+### Changed
+
+- Edit the document of the headless host while it plays
+- Let the program that hosts name places of assets
+- Describe the edits, the remote graph and the note map
+- Keep document, copy and graph the same after edits
+
 ## 1.2.1 - 2026-12-26
 
 ### Changed

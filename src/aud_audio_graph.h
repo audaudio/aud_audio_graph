@@ -50,6 +50,7 @@ typedef struct AudGraph AudGraph;
 #define AUD_GRAPH_FILTER_TYPE_ID "aud.graph.filter"
 #define AUD_GRAPH_CHANNEL_SPLIT_TYPE_ID "aud.graph.channel_split"
 #define AUD_GRAPH_PAN_TYPE_ID "aud.graph.pan"
+#define AUD_GRAPH_NOTE_MAP_TYPE_ID "aud.graph.note_map"
 
 // The handle of the graph itself.
 #define AUD_GRAPH_NODE 0
@@ -121,6 +122,15 @@ enum {
   // a value below 1/60 counts as 1/60.
   AUD_TAP_PARAM_INTERVAL = 2,
   AUD_PAN_PARAM_PAN = 0,  // -1 left, 0 middle, 1 right
+  // The note map: the channels it takes as a mask, bit n for MIDI channel
+  // n + 1, the range of keys that pass, the semitones they are shifted by, and
+  // the MIDI channel they leave on, 0 for the one they came on.
+  AUD_NOTE_MAP_PARAM_CHANNELS = 0,     // 0 to 65535
+  AUD_NOTE_MAP_PARAM_LOW_KEY = 1,      // 0 to 127
+  AUD_NOTE_MAP_PARAM_HIGH_KEY = 2,     // 0 to 127
+  AUD_NOTE_MAP_PARAM_SHIFT = 3,        // -48 to 48
+  AUD_NOTE_MAP_PARAM_CHANNEL_OUT = 4,  // 0 to 16
+  AUD_NOTE_MAP_NUM_PARAMS = 5,
 };
 
 // How a graph is created. Zero means the default.
@@ -1074,6 +1084,16 @@ typedef struct AudHostOptions {
   // Relative asset paths resolve against it; NULL leaves them relative to
   // the working directory.
   const char* base_directory;
+  // Edits that would make the document longer than about this many bytes are
+  // refused with AUD_ERROR_CAPACITY, the states of the nodes not counted; 0
+  // sets no limit. A document that is loaded is not measured.
+  uint64_t max_document_bytes;
+  // Finds the assets whose paths name a place of the program that hosts, e.g.
+  // `shared:piano.sfz`: returns the absolute path, valid until the next call,
+  // or NULL for a path that is none of its own. [control] The document keeps
+  // the path as it is. NULL for no such places.
+  const char* (*resolve_path)(void* user, const char* path);
+  void* resolve_user;
 } AudHostOptions;
 
 // What aud_host_inspect reads from a document without a graph: its buses,
@@ -1091,7 +1111,7 @@ typedef struct AudHostDocumentInfo {
 } AudHostDocumentInfo;
 
 // One parameter of the loaded document. The strings stay valid until the
-// next load.
+// next load or edit.
 typedef struct AudHostParam {
   uint32_t struct_size;
   uint32_t id;     // the stable id
@@ -1104,7 +1124,7 @@ typedef struct AudHostParam {
 } AudHostParam;
 
 // One asset of the loaded document. The strings stay valid until the next
-// load or aud_host_set_asset_path.
+// load, edit or aud_host_set_asset_path.
 typedef struct AudHostAsset {
   uint32_t struct_size;
   uint32_t exists;       // whether the file was found at the last check
@@ -1150,11 +1170,70 @@ AUD_EXPORT int32_t aud_host_load(AudHost* host, const char* json,
 // parameters, the string settings, the state blobs of the nodes and the
 // asset table - as JSON text into `buffer` and its length into `size`;
 // AUD_ERROR_BUFFER_TOO_SMALL with the needed length when `capacity` is
-// smaller than the length plus the terminator. The connections are those
-// of the loaded document; edits made on the graph directly are not part
-// of it.
+// smaller than the length plus the terminator. The nodes and connections
+// are those of the loaded document with the edits of aud_host_edit; edits
+// made on the graph directly are not part of it.
 AUD_EXPORT int32_t aud_host_save(AudHost* host, char* buffer, size_t capacity,
                                  size_t* size);
+
+// [control] Changes the loaded document and its graph while it plays: a JSON
+// list of edits, applied as one transaction. A host that has loaded nothing
+// starts from an empty document with the buses of the graph. Nodes are named
+// by their document ids, "graph" is the graph itself. The edits:
+//
+//   {"op": "create", "node": {...}}      a node entry of the document schema
+//   {"op": "remove", "node": "osc"}      with its connections
+//   {"op": "connect", "from": "osc", "fromBus": 0, "to": "graph", "toBus": 0,
+//    "lowLatency": false}
+//   {"op": "disconnect", "from": ..., "fromBus": 0, "to": ..., "toBus": 0}
+//   {"op": "connectEvents", "from": "graph", "fromPort": 0, "to": "osc",
+//    "toPort": 0}
+//   {"op": "disconnectEvents", ...}
+//   {"op": "param", "node": "osc", "param": "frequency", "value": 440,
+//    "rampFrames": 0, "at": 48000}     at a sample position; at once without
+//   {"op": "string", "node": "sampler", "key": "sfz_file",
+//    "value": "asset:piano"}
+//   {"op": "asset", "id": "piano", "path": "piano.sfz"}
+//
+// All edits are checked first, in their order: an edit may use what one
+// before it made, and a node may be removed and created again under its id.
+// Then the new nodes are created with their presets and what the edits set
+// on them, and the topology is committed. An error up to there leaves the
+// graph and the document as they were, and `revision` is 0. Then the nodes
+// that were there take their strings and parameters, and every node those with
+// a time; what a node or a full queue refuses is left out, the rest is applied,
+// the call returns the code of the first refusal, aud_host_last_error names each
+// by the place of its edit and aud_host_refused_edits lists the places.
+// `revision` (NULL to ignore it) is not 0 then: the edits are in. An asset
+// keeps its old path when a node that names it refuses the new one.
+//
+// The document has the value each parameter will be in the end: that of the
+// event with the latest time, as long as one waits, also when another value
+// was set after it was sent.
+//
+// It is the revision to wait for in aud_graph_revision; edits that set values
+// only commit nothing and return the last one. An asset whose last use the
+// edits take away leaves the document.
+AUD_EXPORT int32_t aud_host_edit(AudHost* host, const char* json,
+                                 size_t length, uint32_t* revision);
+
+// [control] The places of the edits of the last aud_host_edit whose values a
+// node or a full queue refused although the rest is applied; returns their
+// number and writes at most `capacity` of them.
+AUD_EXPORT int32_t aud_host_refused_edits(AudHost* host, uint32_t* edits,
+                                          uint32_t capacity);
+
+// [control] Writes the document like aud_host_save, but compact and without the
+// state blobs: no node is parked for it, so it can be read while the graph
+// sounds. It shows what the graph is; only aud_host_save restores it.
+AUD_EXPORT int32_t aud_host_describe(AudHost* host, char* buffer,
+                                     size_t capacity, size_t* size);
+
+// [control] Writes the types registered with the graph as a JSON list, each in
+// the form AudNodeDescriptor.fromJson of the core's Dart side reads: what an
+// editor in another process needs to check its edits.
+AUD_EXPORT int32_t aud_host_node_types(AudHost* host, char* buffer,
+                                       size_t capacity, size_t* size);
 
 // [control] The nodes of the loaded document, and the handle of the node at
 // `index` in document order (AUD_ERROR_NOT_FOUND beyond them).

@@ -7,8 +7,9 @@
 // The reference nodes of the graph (plan of ticket 17, S2): a test
 // oscillator that plays notes, a mixer with a gain per input, a
 // state-variable filter, a tap that shows its signal to the control thread
-// (aud_graph_tap.hpp), a pan and, since ticket 37, a channel split that
-// hands each MIDI channel to an event output of its own. They are ordinary ABI
+// (aud_graph_tap.hpp), a pan, since ticket 37 a channel split that hands
+// each MIDI channel to an event output of its own, and a note map that filters
+// and shifts notes (aud_graph_note_map.hpp). They are ordinary ABI
 // nodes on AudNodeBase of aud_audio_core, registered through the host api
 // like the nodes of any DSP package, so they exercise the contract the
 // packages build on.
@@ -18,6 +19,7 @@
 #include <cstdint>
 
 #include "aud_graph_internal.hpp"
+#include "aud_graph_note_map.hpp"
 #include "aud_graph_tap.hpp"
 #include "aud_node_base.hpp"
 #include "aud_ump.h"
@@ -667,14 +669,69 @@ const AudNodeDescriptor kPanDescriptor = {
     &kPanVTable,
 };
 
+// ............................................................................
+// aud.graph.note_map: see aud_graph_note_map.hpp.
+
+const AudEventPortDescriptor kNoteMapEventInputs[] = {
+    {sizeof(AudEventPortDescriptor), "in", "Input",
+     AUD_EVENT_PORT_MIDI | AUD_EVENT_PORT_CONTROL, 0},
+};
+
+const AudEventPortDescriptor kNoteMapEventOutputs[] = {
+    {sizeof(AudEventPortDescriptor), "out", "Output",
+     AUD_EVENT_PORT_MIDI | AUD_EVENT_PORT_CONTROL, 0},
+};
+
+const AudParamDescriptor kNoteMapParams[] = {
+    {sizeof(AudParamDescriptor), "channels", "Channels", "", 0.0f,
+     kAllMidiChannels, kAllMidiChannels, AUD_PARAM_STEPPED, 65536, 0},
+    {sizeof(AudParamDescriptor), "low_key", "Lowest Key", "", 0.0f, 127.0f,
+     0.0f, AUD_PARAM_AUTOMATABLE | AUD_PARAM_STEPPED, 128, 0},
+    {sizeof(AudParamDescriptor), "high_key", "Highest Key", "", 0.0f, 127.0f,
+     127.0f, AUD_PARAM_AUTOMATABLE | AUD_PARAM_STEPPED, 128, 0},
+    {sizeof(AudParamDescriptor), "shift", "Shift", "", -48.0f, 48.0f, 0.0f,
+     AUD_PARAM_AUTOMATABLE | AUD_PARAM_STEPPED, 97, 0},
+    {sizeof(AudParamDescriptor), "channel_out", "Output Channel", "", 0.0f,
+     16.0f, 0.0f, AUD_PARAM_AUTOMATABLE | AUD_PARAM_STEPPED, 17, 0},
+};
+
+const AudNodeVTable kNoteMapVTable = AudNodeVTableFor<NoteMap>::vtable();
+
+const AudNodeDescriptor kNoteMapDescriptor = {
+    sizeof(AudNodeDescriptor),
+    AUD_ABI_VERSION_MAJOR,
+    AUD_ABI_VERSION_MINOR,
+    1,
+    AUD_GRAPH_NOTE_MAP_TYPE_ID,
+    "Note Map",
+    "Audanika",
+    AUD_NODE_CAP_VARIABLE_BLOCK | AUD_NODE_CAP_EVENTS |
+        AUD_NODE_CAP_EVENT_OUTPUT,
+    0,
+    0,
+    0,
+    nullptr,
+    nullptr,
+    1,
+    1,
+    kNoteMapEventInputs,
+    kNoteMapEventOutputs,
+    AUD_NOTE_MAP_NUM_PARAMS,
+    0,
+    kNoteMapParams,
+    nullptr,
+    &kNoteMapVTable,
+};
+
 }  // namespace
 
 const AudNodeDescriptor& tapDescriptor() { return kTapDescriptor; }
 
 int32_t registerReferenceNodes(const AudHostApi* host) {
   const AudNodeDescriptor* descriptors[] = {
-      &kTapDescriptor, &kOscillatorDescriptor, &kMixerDescriptor,
-      &kFilterDescriptor, &kChannelSplitDescriptor, &kPanDescriptor};
+      &kTapDescriptor,    &kOscillatorDescriptor,   &kMixerDescriptor,
+      &kFilterDescriptor, &kChannelSplitDescriptor, &kPanDescriptor,
+      &kNoteMapDescriptor};
   for (const AudNodeDescriptor* descriptor : descriptors) {
     const int32_t result = host->register_node_type(host->host, descriptor);
     if (result != AUD_OK) return result;

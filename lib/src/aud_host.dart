@@ -4,6 +4,7 @@
 // Use of this source code is governed by terms that can be
 // found in the LICENSE file in the root of this package.
 
+import 'dart:convert';
 import 'dart:ffi';
 
 import 'package:aud_audio_core/aud_audio_core_ffi.dart';
@@ -19,6 +20,16 @@ import 'aud_host_document_info.dart';
 import 'aud_host_param.dart';
 
 // #############################################################################
+/// What a list of edits came to: the `revision` of the graph that has them,
+/// what nodes `refused` of the values set on them, or null when they took
+/// everything, and the places of the `refusedEdits` in the list.
+typedef AudHostEditResult = ({
+  int revision,
+  AudGraphException? refused,
+  List<int> refusedEdits,
+});
+
+// #############################################################################
 /// The headless host of the engine (plugin-002, ticket 20) over a graph: it
 /// loads a graph document with its presets, state blobs and assets, saves
 /// the whole state back as a document, and gives what a plugin shell needs
@@ -30,14 +41,17 @@ import 'aud_host_param.dart';
 /// show them.
 class AudHost {
   /// Creates a host over [graph]; relative asset paths resolve against
-  /// [baseDirectory], or against the working directory without one.
-  AudHost(this.graph, {this.baseDirectory}) {
+  /// [baseDirectory], or against the working directory without one. With a
+  /// [maxDocumentBytes] above 0 an [edit] that would make the document longer
+  /// is refused.
+  AudHost(this.graph, {this.baseDirectory, this.maxDocumentBytes = 0}) {
     final options = calloc<bindings.AudHostOptions>();
     final base = baseDirectory?.toNativeUtf8();
     try {
       options.ref
         ..struct_size = sizeOf<bindings.AudHostOptions>()
-        ..base_directory = base?.cast() ?? nullptr;
+        ..base_directory = base?.cast() ?? nullptr
+        ..max_document_bytes = maxDocumentBytes;
       _pointer = bindings.aud_host_create(graph.pointer, options);
     } finally {
       if (base != null) calloc.free(base);
@@ -85,6 +99,10 @@ class AudHost {
   /// The directory relative asset paths resolve against.
   final String? baseDirectory;
 
+  /// About how long the document may become by edits, in bytes; 0 for no
+  /// limit.
+  final int maxDocumentBytes;
+
   /// The native host.
   Pointer<bindings.AudHost> get pointer => _pointer;
 
@@ -127,6 +145,55 @@ class AudHost {
 
   /// The loaded document with the current state; see [save].
   AudGraphDocument saveDocument() => AudGraphDocument.parse(save());
+
+  /// The loaded document as it is now, without the state blobs of the nodes:
+  /// reading it parks no node, so it can be done while the graph sounds.
+  AudGraphDocument describe() => AudGraphDocument.parse(
+    _text(
+      (buffer, capacity, size) =>
+          bindings.aud_host_describe(_pointer, buffer, capacity, size),
+      'describe the document',
+    ),
+  );
+
+  /// Changes the loaded document and its graph while it plays: `edits`, in
+  /// the JSON form of `aud_host_edit`, as one transaction. Throws an
+  /// [AudGraphException] when an edit does not fit; none is applied then. A
+  /// value that a node refuses, e.g. because a queue is full, is left out and
+  /// reported in the result.
+  AudHostEditResult edit(List<Map<String, Object?>> edits) {
+    final text = jsonEncode(edits).toNativeUtf8();
+    final revision = calloc<Uint32>();
+    try {
+      final result = bindings.aud_host_edit(
+        _pointer,
+        text.cast(),
+        text.length,
+        revision,
+      );
+      if (revision.value == 0) _check(result, 'edit the document');
+      return (
+        revision: revision.value,
+        refused: result < 0 ? AudGraphException(result, lastError) : null,
+        refusedEdits: _refusedEdits(),
+      );
+    } finally {
+      calloc.free(revision);
+      calloc.free(text);
+    }
+  }
+
+  /// The node types registered with the graph.
+  List<AudNodeDescriptor> get nodeTypes => [
+    for (final type in jsonDecode(
+      _text(
+        (buffer, capacity, size) =>
+            bindings.aud_host_node_types(_pointer, buffer, capacity, size),
+        'list the node types',
+      ),
+    ) as List)
+      AudNodeDescriptor.fromJson(type as Map<String, Object?>),
+  ];
 
   /// The ids of the nodes of the loaded document, in document order.
   List<String> get nodeIds => [
@@ -312,6 +379,18 @@ class AudHost {
 
   // ...........................................................................
   late Pointer<bindings.AudHost> _pointer;
+
+  // The places of the values the last edit call refused.
+  List<int> _refusedEdits() {
+    final count = bindings.aud_host_refused_edits(_pointer, nullptr, 0);
+    final places = calloc<Uint32>(count + 1);
+    try {
+      bindings.aud_host_refused_edits(_pointer, places, count);
+      return List.unmodifiable(places.asTypedList(count).toList());
+    } finally {
+      calloc.free(places);
+    }
+  }
 
   // Throws for an error code with the message the host left.
   void _check(int result, String what) {

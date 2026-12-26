@@ -149,7 +149,7 @@ The engine behind `src/aud_audio_graph.h`, built on the contracts of
   and events - a request without the input buses reads silence there -, and the offline renderer over a virtual timeline.
 - The reference nodes `aud.graph.oscillator`, `aud.graph.mixer`,
   `aud.graph.filter`, `aud.graph.channel_split`, `aud.graph.feedback`,
-  `aud.graph.tap` and `aud.graph.pan`; `aud.core.gain` of the core is
+  `aud.graph.tap`, `aud.graph.pan` and `aud.graph.note_map`; `aud.core.gain` of the core is
   registered by the Dart side. `aud.graph.channel_split` hands every channel voice message of its
   event input to the event output of its MIDI channel, `ch1` to `ch16`,
   and every other event to `ch1` - e.g. to play an instrument of its own
@@ -195,6 +195,18 @@ The engine behind `src/aud_audio_graph.h`, built on the contracts of
 - Gains: `aud.core.gain` goes up to +6 dB, `aud.graph.mixer` to +12 dB per
   input and +12 dB for its `master`, +24 dB in all. A fader up to +10 dB
   therefore fits an input gain of the mixer: `gain0` = 3.16.
+
+### The note map
+
+`aud.graph.note_map` (`AudNoteMap` in Dart) passes on the MIDI of chosen
+`channels`, of the notes only those from `low_key` to `high_key`, shifted by
+`shift` semitones, and can put everything on one channel with `channel_out`. A
+note off, a pressure and a pedal follow what was pressed: a note held while a
+parameter changes ends where it began. A key that two channels share after the
+map ends with the last of them, as does a pedal. All notes off ends the notes of
+its channel where they left, and goes no further while another channel plays
+there. Notes shifted beyond the keys 0 to 127 are
+dropped; events of no channel pass unchanged.
 
 ### The resources of the process (ticket 25)
 
@@ -367,6 +379,48 @@ final blob = graph.saveState(gainNode);                 // parks a running node
 graph.loadState(gainNode, blob);
 print(graph.outputTail);                                // AudGraph.infiniteTail if endless
 ```
+
+The document can be changed while it plays. `aud_host_edit` takes a list of
+edits - create, remove, connect, disconnect, the same for events, parameters,
+strings and assets - and applies it as one transaction: everything is checked
+first, and a list with one edit that does not fit changes nothing. A value that a
+full queue refuses is left out and named by the place of its edit; the document
+always is what the graph plays, and of a parameter what its last event makes it.
+`aud_host_save` then writes the changed document; `aud_host_describe` writes it
+without the state blobs and parks no node for it. With `resolve_path` of
+`AudHostOptions` the program that hosts gives a place a name, such as
+`shared:piano.sfz`, which the document keeps.
+
+```dart
+final result = host.edit([
+  {'op': 'create', 'node': {'id': 'low', 'type': 'aud.graph.filter'}},
+  {'op': 'connect', 'from': 'osc', 'to': 'low'},
+  {'op': 'param', 'node': 'low', 'param': 'cutoff', 'value': 400},
+]);
+print(result.revision);                                 // adopted with a later block
+```
+
+### One interface for a graph here and elsewhere
+
+`AudGraphClient` is the part of a graph an app builds its sound with: nodes,
+transactions, parameters, strings, messages. `AudGraph` implements it for the
+graph of this process, `AudRemoteGraph` for one in another process, e.g. in a
+plugin, over an `AudGraphLink` that carries JSON both ways. Code written against
+`AudGraphClient` runs on both.
+
+```dart
+final graph = await AudRemoteGraph.open(link);
+final filter = graph.createNode('aud.graph.filter', name: 'filter');
+final revision = graph.transaction((tx) => tx.connect(filter, graph.io));
+await graph.adopted(revision);                          // or throws what the other side refused
+graph.errors.listen(print);                             // errors nobody awaited
+```
+
+The remote graph answers from its copy of the document and checks types, buses
+and ranges before it sends. What the other side refuses is taken back; the edits
+behind it stay. It knows sample positions of the other graph as times, no other
+clock. An error that only the compiler finds, such as a cycle, arrives with
+`adopted`, while `AudGraph` throws it from `transaction`.
 
 ### The realtime contract under test
 

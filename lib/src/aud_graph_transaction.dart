@@ -4,7 +4,7 @@
 // Use of this source code is governed by terms that can be
 // found in the LICENSE file in the root of this package.
 
-import 'aud_graph.dart';
+import 'aud_graph_client.dart';
 import 'aud_graph_exception.dart';
 import 'aud_graph_node.dart';
 
@@ -45,7 +45,8 @@ typedef AudEdit = ({AudEditKind kind, Object what});
 
 // #############################################################################
 /// The engine side of a transaction: applies one edit and returns its result
-/// code; the native graph implements it over its C API.
+/// code; the native graph implements it over its C API, a remote one over its
+/// copy of the document.
 abstract interface class AudGraphEdits {
   /// Connects output bus [fromBus] of [from] to input bus [toBus] of [to].
   int connect(
@@ -71,17 +72,17 @@ abstract interface class AudGraphEdits {
 }
 
 // #############################################################################
-/// The edits of one transaction (graph-003): `AudGraph.transaction` opens
+/// The edits of one transaction (graph-003): `AudGraphClient.transaction` opens
 /// it, hands it to the edits and commits it; every edit goes to the engine
 /// at once and is checked there, the commit compiles them into one
 /// program.
 class AudGraphTransaction {
   /// Creates the transaction of [graph] applying its edits through [edits];
-  /// `AudGraph.transaction` does this.
+  /// `AudGraphClient.transaction` does this.
   AudGraphTransaction(this.graph, AudGraphEdits edits) : _edits = edits;
 
   /// The graph.
-  final AudGraph graph;
+  final AudGraphClient graph;
 
   final AudGraphEdits _edits;
 

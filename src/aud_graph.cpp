@@ -794,13 +794,17 @@ int32_t checkLookahead(AudGraph* graph, const AudTimestamp* at) {
     case AUD_TIME_IMMEDIATE:
       return AUD_OK;
     case AUD_TIME_SAMPLE: {
-      const double ahead = static_cast<double>(
-          at->value - graph->samplePosition.load(std::memory_order_relaxed));
+      const double ahead =
+          static_cast<double>(at->value) -
+          static_cast<double>(
+              graph->samplePosition.load(std::memory_order_relaxed));
       return ahead / graph->sampleRate > lookaheadSeconds ? AUD_ERROR_LOOKAHEAD
                                                           : AUD_OK;
     }
     case AUD_TIME_HOST:
-      return at->value - aud_clock_now_ns() > graph->lookaheadNs
+      return static_cast<double>(at->value) -
+                         static_cast<double>(aud_clock_now_ns()) >
+                     static_cast<double>(graph->lookaheadNs)
                  ? AUD_ERROR_LOOKAHEAD
                  : AUD_OK;
     case AUD_TIME_BEAT: {

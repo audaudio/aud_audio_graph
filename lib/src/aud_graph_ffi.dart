@@ -100,12 +100,9 @@ class AudGraphFfi implements AudGraph {
     _buffer = calloc<bindings.AudGraphNotification>(_batch);
     _messageBuffer = calloc<bindings.AudGraphMessage>(_batch);
     if (registerCoreNodes) AudCoreGain.register(hostApi);
-    io = AudNode(
-      handle: bindings.AUD_GRAPH_NODE,
-      name: AudGraphDocument.graphId,
-      descriptor: _ioDescriptor(),
-      inputChannels: this.outputChannels,
-      outputChannels: this.inputChannels,
+    io = AudNode.graph(
+      inputChannels: this.inputChannels,
+      outputChannels: this.outputChannels,
     );
     router.registerGraph(id);
     adapter = AudOscAdapter(router: router);
@@ -1455,48 +1452,6 @@ class AudGraphFfi implements AudGraph {
     }
     _notifications.add(notification);
   }
-
-  AudNodeDescriptor _ioDescriptor() => AudNodeDescriptor(
-    typeId: 'aud.graph.io',
-    name: 'Graph',
-    vendor: 'Audanika',
-    inputBuses: [
-      for (var b = 0; b < outputChannels.length; b++)
-        AudBusDescriptor(
-          id: 'out$b',
-          name: 'Output ${b + 1}',
-          minChannels: outputChannels[b],
-          maxChannels: outputChannels[b],
-          defaultChannels: outputChannels[b],
-        ),
-    ],
-    outputBuses: [
-      for (var b = 0; b < inputChannels.length; b++)
-        AudBusDescriptor(
-          id: 'in$b',
-          name: 'Input ${b + 1}',
-          minChannels: inputChannels[b],
-          maxChannels: inputChannels[b],
-          defaultChannels: inputChannels[b],
-        ),
-    ],
-    eventInputs: const [
-      AudEventPortDescriptor(
-        id: 'events',
-        name: 'Events',
-        midi: true,
-        control: true,
-      ),
-    ],
-    eventOutputs: const [
-      AudEventPortDescriptor(
-        id: 'events',
-        name: 'Events',
-        midi: true,
-        control: true,
-      ),
-    ],
-  );
 }
 
 // #############################################################################
