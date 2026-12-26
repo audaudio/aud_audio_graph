@@ -314,3 +314,75 @@ AUD_TEST(note_map_closes_its_notes_when_it_is_removed) {
   AUD_CHECK(g_records.size() == 1);
   AUD_CHECK(!g_records.empty() && g_records[0].word0 == off(0, 72));
 }
+
+AUD_TEST(note_map_ends_the_notes_of_a_channel_mode_message) {
+  for (const uint32_t mode : {120u, 123u, 126u}) {
+    MapFixture m;
+    m.set(AUD_NOTE_MAP_PARAM_CHANNEL_OUT, 1);
+    const auto all = [&](uint32_t channel) {
+      return aud_ump_midi1_word(0, 0xB0 | channel, mode, 0);
+    };
+    // The notes end where they left, whatever was set since.
+    m.send(on(0, 60));
+    m.send(on(0, 64));
+    m.set(AUD_NOTE_MAP_PARAM_CHANNEL_OUT, 2);
+    Words got = m.send(all(0));
+    AUD_CHECK(got.size() == 3 && got.back() == all(1));
+    std::sort(got.begin(), got.begin() + std::min<size_t>(got.size(), 2));
+    AUD_CHECK(got == Words({off(0, 60), off(0, 64), all(1)}));
+    // Also those of a channel that passes no longer.
+    m.send(on(0, 60));
+    m.set(AUD_NOTE_MAP_PARAM_CHANNELS, 0);
+    AUD_CHECK(m.send(all(0)) == Words({off(1, 60)}));
+    m.set(AUD_NOTE_MAP_PARAM_CHANNELS, 65535);
+    // Nothing is left that would keep the next note from ending.
+    AUD_CHECK(m.send(on(1, 60)) == Words({on(1, 60)}));
+    AUD_CHECK(m.send(off(1, 60)) == Words({off(1, 60)}));
+  }
+}
+
+AUD_TEST(note_map_lets_the_other_channels_play_on) {
+  MapFixture m;
+  m.set(AUD_NOTE_MAP_PARAM_CHANNEL_OUT, 1);
+  m.send(on(0, 60));
+  m.send(on(1, 60));
+  m.send(on(1, 64));
+  // The second channel still holds the note the first one ends.
+  AUD_CHECK(m.send(ccWord(123, 0, 0)).empty());
+  AUD_CHECK(m.send(off(1, 60)) == Words({off(0, 60)}));
+  AUD_CHECK(m.send(off(1, 64)) == Words({off(0, 64)}));
+  AUD_CHECK(m.send(ccWord(123, 0, 0)) == Words({ccWord(123, 0, 0)}));
+}
+
+AUD_TEST(note_map_ends_midi_2_notes_with_a_mode_message) {
+  MapFixture m;
+  m.set(AUD_NOTE_MAP_PARAM_SHIFT, 12);
+  uint32_t words[2];
+  aud_ump_midi2_note(0, 0, 1, 60, 0x8000, kPitchAttributeType, 60 << 9, words);
+  m.send(words[0], words[1]);
+  const Words got = m.send(0x40B07B00u, 0);
+  AUD_CHECK(got.size() == 2);
+  AUD_CHECK(!got.empty() && aud_ump_is_note_off(got[0], 0) &&
+            aud_ump_note(got[0]) == 72);
+}
+
+AUD_TEST(note_map_holds_a_pedal_until_the_last_channel_lifts_it) {
+  for (const uint32_t pedal : {64u, 66u}) {
+    MapFixture m;
+    m.set(AUD_NOTE_MAP_PARAM_CHANNEL_OUT, 1);
+    m.send(ccWord(pedal, 127, 0));
+    m.send(ccWord(pedal, 127, 1));
+    AUD_CHECK(m.send(ccWord(pedal, 0, 0)).empty());
+    AUD_CHECK(m.send(ccWord(pedal, 0, 0)).empty());
+    AUD_CHECK(m.send(ccWord(pedal, 0, 1)) == Words({ccWord(pedal, 0, 0)}));
+    // A reset of one channel leaves the pedal of the other one pressed.
+    m.send(ccWord(pedal, 100, 1));
+    AUD_CHECK(m.send(ccWord(121, 0, 0)) ==
+              Words({ccWord(121, 0, 0), ccWord(pedal, 127, 0)}));
+    // It lifts it where it was pressed.
+    m.send(ccWord(pedal, 127, 1));
+    m.set(AUD_NOTE_MAP_PARAM_CHANNEL_OUT, 3);
+    AUD_CHECK(m.send(ccWord(121, 0, 1)) ==
+              Words({ccWord(pedal, 0, 0), ccWord(121, 0, 2)}));
+  }
+}

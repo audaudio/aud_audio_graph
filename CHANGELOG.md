@@ -12,6 +12,12 @@
 - Edit the document of the headless host while it plays
 - Let the program that hosts name places of assets
 - Describe the edits, the remote graph and the note map
+- Keep document, copy and graph the same after edits
+
+A string or an asset path a node refuses leaves a document that loads
+The document has the value a parameter with several times ends at
+A remote graph keeps no node whose removal a document overtook, and follows nodes by name
+The note map ends the notes of all notes off and holds pedals two channels share
 
 ## 1.2.1 - 2026-12-26
 

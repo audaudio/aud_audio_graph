@@ -203,7 +203,9 @@ The engine behind `src/aud_audio_graph.h`, built on the contracts of
 `shift` semitones, and can put everything on one channel with `channel_out`. A
 note off, a pressure and a pedal follow what was pressed: a note held while a
 parameter changes ends where it began. A key that two channels share after the
-map ends with the last of them. Notes shifted beyond the keys 0 to 127 are
+map ends with the last of them, as does a pedal. All notes off ends the notes of
+its channel where they left, and goes no further while another channel plays
+there. Notes shifted beyond the keys 0 to 127 are
 dropped; events of no channel pass unchanged.
 
 ### The resources of the process (ticket 25)
@@ -382,7 +384,8 @@ The document can be changed while it plays. `aud_host_edit` takes a list of
 edits - create, remove, connect, disconnect, the same for events, parameters,
 strings and assets - and applies it as one transaction: everything is checked
 first, and a list with one edit that does not fit changes nothing. A value that a
-full queue refuses is left out and named by the place of its edit.
+full queue refuses is left out and named by the place of its edit; the document
+always is what the graph plays, and of a parameter what its last event makes it.
 `aud_host_save` then writes the changed document; `aud_host_describe` writes it
 without the state blobs and parks no node for it. With `resolve_path` of
 `AudHostOptions` the program that hosts gives a place a name, such as

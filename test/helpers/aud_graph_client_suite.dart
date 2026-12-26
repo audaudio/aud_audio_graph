@@ -57,7 +57,10 @@ void testAudGraphClient(String kind, Future<GraphSubject> Function() create) {
       expect(graph.io.name, 'graph');
       expect(graph.io.inputChannels, [1]);
       expect(graph.io.outputChannels, isEmpty);
-      expect(graph.io.descriptor.eventOutputs, hasLength(1));
+      expect(
+        graph.io.descriptor.toJson(),
+        subject.engine.io.descriptor.toJson(),
+      );
       expect(graph.nodes, isEmpty);
       expect(graph.nodeNamed('graph'), graph.io);
       expect(graph.nodeNamed('osc'), isNull);
@@ -82,6 +85,8 @@ void testAudGraphClient(String kind, Future<GraphSubject> Function() create) {
         tx.connectEvents(graph.io, osc);
       });
       expect(revision, greaterThan(0));
+      // What there was before any transaction.
+      await graph.adopted(0);
       expect(graph.connections.map((c) => (c.from, c.to, c.lowLatency)), [
         (osc.handle, gain.handle, false),
         (gain.handle, 0, true),

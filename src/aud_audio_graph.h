@@ -1204,7 +1204,12 @@ AUD_EXPORT int32_t aud_host_save(AudHost* host, char* buffer, size_t capacity,
 // a time; what a node or a full queue refuses is left out, the rest is applied,
 // the call returns the code of the first refusal, aud_host_last_error names each
 // by the place of its edit and aud_host_refused_edits lists the places.
-// `revision` (NULL to ignore it) is not 0 then: the edits are in.
+// `revision` (NULL to ignore it) is not 0 then: the edits are in. An asset
+// keeps its old path when a node that names it refuses the new one.
+//
+// The document has the value each parameter will be in the end: that of the
+// event with the latest time, as long as one waits, also when another value
+// was set after it was sent.
 //
 // It is the revision to wait for in aud_graph_revision; edits that set values
 // only commit nothing and return the last one. An asset whose last use the

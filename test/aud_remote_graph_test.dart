@@ -5,6 +5,7 @@
 // found in the LICENSE file in the root of this package.
 
 import 'dart:async';
+import 'dart:math';
 
 import 'package:aud_audio_core/aud_audio_core.dart';
 import 'package:aud_audio_graph/aud_audio_graph_ffi.dart';
@@ -226,6 +227,166 @@ void main() {
       expect(errors, isEmpty);
     });
 
+    test('keeps no node whose removal a document overtook', () async {
+      final a = filter('a');
+      graph.transaction((tx) => tx.connect(a, graph.io));
+      await settle();
+      graph.transaction((tx) => tx.remove(a));
+      // The instance loaded a preset before it read the edit.
+      peer.sendDocument();
+      await turn();
+      expect(graph.nodes, isEmpty);
+      final again = filter('a');
+      expect(again, isNot(a));
+      graph.transaction((tx) => tx.connectEvents(graph.io, again));
+      await settle();
+      expect(peer.host.describe().connections, isEmpty);
+      expect(graph.connections, isEmpty);
+      expect(graph.nodes, [again]);
+      expect(errors, isEmpty);
+    });
+
+    test('takes no node of somebody else for one that waits', () async {
+      final mine = filter('a');
+      peer.host.edit([
+        {
+          'op': 'create',
+          'node': {'id': 'a', 'type': 'aud.graph.filter'},
+        },
+      ]);
+      peer.sendDocument();
+      await turn();
+      graph.setParam(mine, 'cutoff', 999);
+      await settle();
+      final other = peer.host.describe().nodes.single;
+      expect(other.preset!.params['cutoff'], isNot(999));
+      graph.transaction((tx) => tx.connect(mine, graph.io));
+      await settle();
+      expect(errors, [isError('AUD_ERROR_INVALID_ARGUMENT', 'duplicate')]);
+      expect(graph.nodes, hasLength(1));
+      expect(graph.nodes, isNot(contains(mine)));
+    });
+
+    // Edits of the app and of somebody else, documents and answers in any
+    // order: once everything arrived, the copy is the document.
+    test('ends as the instance, whatever comes in between', () async {
+      for (var seed = 0; seed < 60; seed++) {
+        final random = Random(seed);
+        await openWith(params: 64);
+        T any<T>(List<T> list) => list[random.nextInt(list.length)];
+        String name() => 'c${random.nextInt(8)}';
+        AudNode? create() {
+          final id = name();
+          return graph.nodeNamed(id) == null ? filter(id) : null;
+        }
+
+        void editSome(AudGraphTransaction tx) {
+          for (var i = random.nextInt(3); i >= 0; i--) {
+            create();
+            if (graph.nodes.isEmpty) return;
+            final a = any(graph.nodes);
+            switch (random.nextInt(5)) {
+              case 0 || 1:
+                tx.connect(a, any([...graph.nodes, graph.io]));
+              case 2:
+                tx.connectEvents(graph.io, a);
+              case 3:
+                tx.remove(a);
+              case 4:
+                if (graph.connections.isEmpty) continue;
+                final c = any(graph.connections);
+                AudNode end(int handle) => handle == 0
+                    ? graph.io
+                    : graph.nodes.firstWhere((node) => node.handle == handle);
+                tx.disconnect(end(c.from), end(c.to));
+            }
+          }
+        }
+
+        void editElsewhere() {
+          final ids = peer.host.nodeIds;
+          final edit = switch (random.nextInt(3)) {
+            0 => {
+              'op': 'create',
+              'node': {
+                'id': name(),
+                'type': 'aud.graph.filter',
+                'inputChannels': [1],
+                'outputChannels': [1],
+              },
+            },
+            1 when ids.isNotEmpty => {'op': 'remove', 'node': any(ids)},
+            _ when ids.isNotEmpty => {
+              'op': 'param',
+              'node': any(ids),
+              'param': 'cutoff',
+              'value': 5000,
+            },
+            _ => null,
+          };
+          try {
+            if (edit != null) peer.host.edit([edit]);
+          } on AudGraphException catch (_) {
+            // A name that is taken: nothing changed.
+          }
+          peer.sendDocument();
+        }
+
+        final awaited = <Future<void>>[];
+        for (var i = 0; i < 40; i++) {
+          switch (random.nextInt(7)) {
+            case 0:
+              create();
+            case 1 || 2:
+              try {
+                final revision = graph.transaction(editSome);
+                awaited.add(graph.adopted(revision).catchError((_) {}));
+              } on AudGraphException catch (_) {
+                // E.g. a connection the same transaction cut before.
+              }
+            case 3:
+              if (graph.nodes.isEmpty) continue;
+              graph.setParam(
+                any(graph.nodes),
+                'cutoff',
+                20.0 + random.nextInt(1000),
+              );
+            case 4:
+              peer.step();
+            case 5:
+              await turn();
+            case 6:
+              editElsewhere();
+          }
+        }
+        awaited.add(
+          graph.adopted(graph.transaction((_) {})).catchError((_) {}),
+        );
+        await settle();
+        await settle();
+        await Future.wait(awaited);
+        final copy = graph.toDocument();
+        final there = peer.host.describe();
+        Map<String, Object?> cutoffs(AudGraphDocument document) => {
+          for (final node in document.nodes)
+            node.id: node.preset?.params['cutoff']?.round() ?? 1000,
+        };
+        final reason = 'seed $seed';
+        expect(cutoffs(copy), cutoffs(there), reason: reason);
+        expect(
+          copy.connections.map((c) => '$c'),
+          unorderedEquals(there.connections.map((c) => '$c')),
+          reason: reason,
+        );
+        expect(
+          copy.eventConnections.map((c) => '$c'),
+          unorderedEquals(there.eventConnections.map((c) => '$c')),
+          reason: reason,
+        );
+        await graph.close();
+      }
+    });
+
     test('names no node as one the instance has', () async {
       peer.host.edit([
         for (final id in ['n3', 'n4'])
@@ -410,6 +571,98 @@ void main() {
       expect(graph.toDocument().nodes.last.preset!.strings, {
         'file': 'asset:piano',
       });
+    });
+
+    test('prefers a file of the app to one of the document', () async {
+      graph.addAsset(const AudGraphAsset(id: 'piano', path: 'mine.sfz'));
+      // Another preset: its files replace those of the document before.
+      answers.add({
+        'kind': 'document',
+        'revision': 2,
+        'document': {
+          'schema': 1,
+          'inputChannels': [2],
+          'assets': [
+            {'id': 'piano', 'path': 'other.sfz'},
+            {'id': 'harp', 'path': 'harp.sfz'},
+          ],
+          'nodes': [
+            {'id': 'sampler', 'type': 'aud.test.sampler'},
+          ],
+        },
+      });
+      await turn();
+      graph.setString(graph.nodes.single, 'file', 'asset:piano');
+      expect((lastEdits().first! as Map)['path'], 'mine.sfz');
+      expect(graph.toDocument().assets.map((asset) => asset.path), [
+        'mine.sfz',
+        'harp.sfz',
+      ]);
+    });
+
+    test('reports what it cannot read and goes on', () async {
+      final errors = <AudGraphException>[];
+      final messages = <AudNodeMessage>[];
+      graph.errors.listen(errors.add);
+      graph.messages.listen(messages.add);
+      // A level that is no number is null in JSON.
+      for (final value in [null, 0.5]) {
+        answers.add({
+          'kind': 'message',
+          'node': 'sampler',
+          'message': {
+            'address': '/level',
+            'arguments': [
+              {'f': value},
+            ],
+          },
+        });
+      }
+      await turn();
+      expect(errors, [isError('AUD_ERROR_INVALID_ARGUMENT', 'message')]);
+      expect(messages, hasLength(1));
+    });
+
+    test('hears nothing more once the link failed', () async {
+      answers.addError(const FormatException('broken'));
+      answers.add({'kind': 'adopted', 'revision': 9});
+      answers.add({'kind': 'result', 'id': 9, 'code': -1, 'message': 'late'});
+      await turn();
+      expect(graph.isClosed, isTrue);
+    });
+
+    test('open() waits for its answer and fails with it', () async {
+      const document = {
+        'schema': 1,
+        'nodes': [
+          {'id': 'a', 'type': 'aud.test.unknown'},
+        ],
+      };
+      const strange = {
+        'kind': 'document',
+        'document': document,
+        'types': <Object?>[],
+      };
+      const refused = {'kind': 'result', 'code': -1, 'message': 'no document'};
+      for (final (answer, message) in [
+        (strange, 'document that cannot be read'),
+        (refused, 'no document'),
+      ]) {
+        final others = StreamController<Map<String, Object?>>();
+        final opening = AudRemoteGraph.open(
+          AudGraphLink(send: (_) {}, received: others.stream),
+        );
+        // Meant for somebody else on the same connection.
+        others.add({'kind': 'document', 'document': document});
+        others.add({'kind': 'result', 'id': 1, 'revision': 1});
+        others.add({'kind': 'adopted', 'revision': 1});
+        others.add(answer);
+        await expectLater(
+          opening,
+          throwsCode('AUD_ERROR_INVALID_ARGUMENT', message),
+        );
+        expect(others.hasListener, isFalse);
+      }
     });
 
     test('passes over a message of a node that is gone', () async {

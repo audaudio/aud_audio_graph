@@ -73,7 +73,10 @@ abstract interface class AudGraphClient {
   Future<void> adopted(int revision);
 
   /// Sets a parameter of [node]: [param] is its index or its id. The change
-  /// ramps over [rampFrames] and starts at [at], at once by default.
+  /// ramps over [rampFrames] and starts at [at], at once by default. A value
+  /// outside the range of the parameter is an error: a remote graph throws an
+  /// [AudGraphException] for it, a graph of this process leaves it to the
+  /// node.
   void setParam(
     AudNode node,
     Object param,

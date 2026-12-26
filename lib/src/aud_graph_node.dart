@@ -6,6 +6,8 @@
 
 import 'package:aud_audio_core/aud_audio_core.dart';
 
+import 'aud_graph_document.dart';
+
 // #############################################################################
 /// A node instance of a graph (graph-003): a stable handle, a name the
 /// documents use, its type and the formats of its buses. The handle 0 is
@@ -20,6 +22,51 @@ class AudNode {
     required this.inputChannels,
     required this.outputChannels,
   });
+
+  /// The graph itself as a node, for a graph with the inputs [inputChannels]
+  /// and the outputs [outputChannels].
+  AudNode.graph({
+    required List<int> inputChannels,
+    required List<int> outputChannels,
+  }) : this(
+         handle: 0,
+         name: AudGraphDocument.graphId,
+         descriptor: AudNodeDescriptor(
+           typeId: 'aud.graph.io',
+           name: 'Graph',
+           vendor: 'Audanika',
+           inputBuses: _buses(outputChannels, 'out', 'Output'),
+           outputBuses: _buses(inputChannels, 'in', 'Input'),
+           eventInputs: _graphEvents,
+           eventOutputs: _graphEvents,
+         ),
+         inputChannels: outputChannels,
+         outputChannels: inputChannels,
+       );
+
+  static const _graphEvents = [
+    AudEventPortDescriptor(
+      id: 'events',
+      name: 'Events',
+      midi: true,
+      control: true,
+    ),
+  ];
+
+  static List<AudBusDescriptor> _buses(
+    List<int> channels,
+    String id,
+    String name,
+  ) => [
+    for (var b = 0; b < channels.length; b++)
+      AudBusDescriptor(
+        id: '$id$b',
+        name: '$name ${b + 1}',
+        minChannels: channels[b],
+        maxChannels: channels[b],
+        defaultChannels: channels[b],
+      ),
+  ];
 
   /// The handle the engine knows the instance by; 0 for the graph.
   final int handle;

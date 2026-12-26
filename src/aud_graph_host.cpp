@@ -11,7 +11,17 @@
 // refused document leaves the graph as it was. Control thread only; the
 // render call forwards to the engine.
 
+#if _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#else
 #include <sys/stat.h>
+#endif
 
 #include <algorithm>
 #include <cstdio>
@@ -20,6 +30,7 @@
 #include <iterator>
 #include <memory>
 #include <new>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -134,6 +145,12 @@ struct HostEditValue {
   int64_t at = 0;
 };
 
+// An event that sets a parameter and still waits for its time.
+struct HostScheduledParam {
+  uint32_t index = 0;
+  int64_t at = 0;
+};
+
 struct HostNode {
   std::string id;
   std::string type;
@@ -142,10 +159,12 @@ struct HostNode {
   std::vector<uint32_t> inputChannels;
   std::vector<uint32_t> outputChannels;
   uint32_t delayFrames = 0;
-  std::vector<float> params;      // the current values by index
+  std::vector<float> params;  // by index, what each will be in the end
+  std::vector<HostScheduledParam> scheduled;  // the last event by parameter
   std::vector<HostText> strings;  // by string key slot, raw; NULL when not set
   PresetParts preset;  // what the document's preset sets, until it is applied
   std::vector<HostEditValue> pending;  // what edits set, until it is applied
+  std::vector<uint32_t> refusedStrings;  // the slots of the last edits
 };
 
 struct HostParamEntry {
@@ -168,6 +187,7 @@ struct Document {
   std::vector<uint32_t> inputChannels;
   std::vector<uint32_t> outputChannels;
   std::vector<HostAssetEntry> assets;
+  std::vector<HostAssetEntry> movedAssets;  // as they were before the edits
   std::vector<HostNode> nodes;
   std::vector<HostConnection> audio;
   std::vector<HostEventConnection> events;
@@ -261,10 +281,15 @@ std::string relativeToBase(const std::string& base, const std::string& path) {
   return path.substr(base.size() + 1);
 }
 
+// Paths are UTF-8, which the narrow calls of Windows do not read.
 bool fileExists(const std::string& path) {
 #if _WIN32
-  struct _stat info;
-  return _stat(path.c_str(), &info) == 0;
+  const int length =
+      MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, nullptr, 0);
+  if (length <= 0) return false;
+  std::wstring wide(static_cast<size_t>(length), L'\0');
+  MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, &wide[0], length);
+  return GetFileAttributesW(wide.c_str()) != INVALID_FILE_ATTRIBUTES;
 #else
   struct stat info;
   return stat(path.c_str(), &info) == 0;
@@ -959,6 +984,31 @@ void dropCreated(AudGraph* graph, const std::vector<int32_t>& created) {
 
 // Applies what a preset sets in the order strings, state, parameters and
 // records the values in the host's tables.
+// Notes what a parameter will be now that its node took a value, at once or
+// `at` a sample position: the event with the latest time has the last word,
+// also over a value that was set after it was sent.
+void noteParam(AudGraph* graph, HostNode* node, uint32_t index, float value,
+               const int64_t* at = nullptr) {
+  const int64_t position = aud_graph_sample_position(graph);
+  auto& scheduled = node->scheduled;
+  scheduled.erase(std::remove_if(scheduled.begin(), scheduled.end(),
+                                 [&](const HostScheduledParam& other) {
+                                   return other.at < position;
+                                 }),
+                  scheduled.end());
+  const auto known = std::find_if(
+      scheduled.begin(), scheduled.end(),
+      [&](const HostScheduledParam& other) { return other.index == index; });
+  const bool waits = at != nullptr && *at >= position;
+  if (known != scheduled.end()) {
+    if (!waits || known->at > *at) return;
+    known->at = *at;
+  } else if (waits) {
+    scheduled.push_back({index, *at});
+  }
+  node->params[index] = value;
+}
+
 bool applyParts(AudGraph* graph, const PresetParts& parts,
                 const std::vector<HostAssetEntry>& assets, HostNode* node,
                 Error* error) {
@@ -996,7 +1046,7 @@ bool applyParts(AudGraph* graph, const PresetParts& parts,
                                               d->params[param.first].id,
                                           result));
     }
-    node->params[param.first] = param.second;
+    noteParam(graph, node, param.first, param.second);
   }
   return true;
 }
@@ -1315,7 +1365,8 @@ bool readParamEdit(const Json& edit, size_t place, Document* document,
   if (ramp != nullptr) set.rampFrames = static_cast<uint32_t>(ramp->integer());
   if (at != nullptr) {
     set.timed = true;
-    set.at = at->integer();
+    // What is before the first sample is late, however far.
+    set.at = std::max<int64_t>(0, at->integer());
   }
   setValue(node, std::move(set));
   return true;
@@ -1388,6 +1439,9 @@ bool readAssetEdit(AudHost* host, const Json& edit, size_t place,
     return true;
   }
   const bool moved = known->resolved != asset.resolved;
+  if (moved && assetOf(document->movedAssets, asset.id) == nullptr) {
+    document->movedAssets.push_back(*known);
+  }
   *known = asset;
   if (!moved) return true;
   const std::string reference = kAssetPrefix + asset.id;
@@ -1395,6 +1449,14 @@ bool readAssetEdit(AudHost* host, const Json& edit, size_t place,
     if (node.handle == 0) continue;
     for (uint32_t slot = 0; slot < node.strings.size(); ++slot) {
       if (!node.strings[slot] || *node.strings[slot] != reference) continue;
+      // What an edit before this one set has the last word; when it names the
+      // asset, it finds the new path.
+      const bool isSet = std::any_of(
+          node.pending.begin(), node.pending.end(),
+          [&](const HostEditValue& value) {
+            return value.text != nullptr && value.index == slot;
+          });
+      if (isSet) continue;
       HostEditValue set;
       set.edit = place;
       set.index = slot;
@@ -1434,20 +1496,27 @@ std::string atEdit(size_t place, const std::string& message) {
   return "edit " + std::to_string(place) + ": " + message;
 }
 
-// Drops the assets whose last use the edits took away: a document that named
-// a file nobody plays would not load once the file is gone.
-void dropUnusedAssets(const Document& before, Document* document) {
-  const auto used = [](const Document& in, const std::string& id) {
-    const std::string reference = kAssetPrefix + id;
+// Whether the edits between the documents take away the last use of an asset.
+bool losesLastUse(const Document& before, const Document& after,
+                  const std::string& id) {
+  const std::string reference = kAssetPrefix + id;
+  const auto isUsed = [&](const Document& in) {
     return std::any_of(
         in.nodes.begin(), in.nodes.end(),
         [&](const HostNode& node) { return namesAsset(node, reference); });
   };
+  return isUsed(before) && !isUsed(after);
+}
+
+// Drops the assets whose last use the edits took away: a document that named
+// a file nobody plays would not load once the file is gone. Once the nodes
+// took their strings: one that refused still names the asset it had.
+void dropUnusedAssets(const Document& before, Document* document) {
   auto& assets = document->assets;
   assets.erase(std::remove_if(assets.begin(), assets.end(),
                               [&](const HostAssetEntry& asset) {
-                                return used(before, asset.id) &&
-                                       !used(*document, asset.id);
+                                return losesLastUse(before, *document,
+                                                    asset.id);
                               }),
                assets.end());
 }
@@ -1465,19 +1534,26 @@ uint64_t writtenBytes(const std::string& text) {
   return bytes;
 }
 
-// About how long the document is once it is written, without the state blobs:
-// what grows without a bound are the texts, the rest is counted generously.
-uint64_t writtenBytes(const Document& document) {
+// About how long the document is once it is written, without the state blobs
+// and the assets that go with the edits since `before`: what grows without a
+// bound are the ids and the texts, the rest is counted generously.
+uint64_t writtenBytes(const Document& before, const Document& document) {
   constexpr uint64_t kNodeBytes = 512;
   constexpr uint64_t kParamBytes = 64;
   constexpr uint64_t kLinkBytes = 192;
-  uint64_t bytes = kNodeBytes +
-                   (document.audio.size() + document.events.size()) * kLinkBytes;
+  uint64_t bytes = kNodeBytes;
+  for (const HostConnection& link : document.audio) {
+    bytes += kLinkBytes + link.from.size() + link.to.size();
+  }
+  for (const HostEventConnection& link : document.events) {
+    bytes += kLinkBytes + link.from.size() + link.to.size();
+  }
   for (const HostAssetEntry& asset : document.assets) {
-    bytes += kLinkBytes + writtenBytes(asset.path);
+    if (losesLastUse(before, document, asset.id)) continue;
+    bytes += kLinkBytes + asset.id.size() + writtenBytes(asset.path);
   }
   for (const HostNode& node : document.nodes) {
-    bytes += kNodeBytes + node.params.size() * kParamBytes;
+    bytes += kNodeBytes + node.id.size() + node.params.size() * kParamBytes;
     std::vector<HostText> strings = node.strings;
     for (const auto& string : node.preset.strings) {
       strings[string.first] = string.second;
@@ -1492,7 +1568,8 @@ uint64_t writtenBytes(const Document& document) {
   return bytes;
 }
 
-// Refuses a document that edits made too long. Only edits that can lengthen it
+// Refuses a document that edits made too long: one that is longer than the
+// limit already may still become shorter. Only edits that can lengthen it
 // look, so that a parameter that moves does not count megabytes of text.
 bool checkLength(const AudHost* host, const Json& edits,
                  const Document& document, Error* error) {
@@ -1502,7 +1579,12 @@ bool checkLength(const AudHost* host, const Json& edits,
         const std::string& op = edit.find("op")->string;
         return op != "param" && op != "remove";
       });
-  if (!grows || writtenBytes(document) <= host->maxDocumentBytes) return true;
+  if (!grows) return true;
+  const Document& before = host->document;
+  const uint64_t bytes = writtenBytes(before, document);
+  if (bytes <= host->maxDocumentBytes || bytes <= writtenBytes(before, before)) {
+    return true;
+  }
   return error->fail(AUD_ERROR_CAPACITY,
                      "the document would be longer than " +
                          std::to_string(host->maxDocumentBytes) + " bytes");
@@ -1520,7 +1602,6 @@ bool readEdits(AudHost* host, const Json& root, Document* document,
       return false;
     }
   }
-  dropUnusedAssets(host->document, document);
   return checkLength(host, root, *document, error);
 }
 
@@ -1656,14 +1737,51 @@ int32_t sendParam(AudGraph* graph, int32_t node, const HostEditValue& value) {
   return aud_graph_send_event(graph, node, &event, &at, 0);
 }
 
+// Whether a string of the node names the asset `reference`.
+bool plays(const HostNode& node, uint32_t slot, const std::string& reference) {
+  return node.strings[slot] != nullptr && *node.strings[slot] == reference;
+}
+
+// Takes back the new path of an asset that a node which still names it
+// refused: the document would say something else than what the node plays, and
+// would not load. The nodes that took the path get the old one again.
+void takeBackAsset(AudHost* host, const HostAssetEntry& previous) {
+  Document& document = host->document;
+  const std::string reference = kAssetPrefix + previous.id;
+  std::vector<std::pair<HostNode*, uint32_t>> took;
+  bool isRefused = false;
+  for (HostNode& node : document.nodes) {
+    for (uint32_t slot = 0; slot < node.strings.size(); ++slot) {
+      if (!plays(node, slot, reference)) continue;
+      const auto& refused = node.refusedStrings;
+      if (std::find(refused.begin(), refused.end(), slot) != refused.end()) {
+        isRefused = true;
+      } else {
+        took.emplace_back(&node, slot);
+      }
+    }
+  }
+  if (!isRefused) return;
+  for (HostAssetEntry& asset : document.assets) {
+    if (asset.id == previous.id) asset = previous;
+  }
+  for (const auto& [node, slot] : took) {
+    aud_graph_set_string(host->graph, node->handle,
+                         node->descriptor->string_keys[slot].key,
+                         previous.resolved.c_str());
+  }
+}
+
 // Gives the nodes that were there the values of the edits. A value that is
 // refused does not stop the others; the error lists them all and has the
 // code of the first.
-bool applyPending(AudHost* host, Error* error) {
+bool applyPending(AudHost* host, const Document& before, Error* error) {
+  std::set<std::string> refusedTexts;
   Document& document = host->document;
   for (HostNode& node : document.nodes) {
     const std::vector<HostEditValue> pending = std::move(node.pending);
     node.pending.clear();
+    node.refusedStrings.clear();
     for (const HostEditValue& value : pending) {
       PresetParts parts;
       Error refused;
@@ -1673,7 +1791,8 @@ bool applyPending(AudHost* host, Error* error) {
       } else {
         const int32_t result = sendParam(host->graph, node.handle, value);
         if (result == AUD_OK) {
-          node.params[value.index] = value.value;
+          noteParam(host->graph, &node, value.index, value.value,
+                    value.timed ? &value.at : nullptr);
         } else {
           refused.fail(result, withCode("node " + node.id + " refused param " +
                                             node.descriptor
@@ -1683,13 +1802,41 @@ bool applyPending(AudHost* host, Error* error) {
         }
       }
       if (refused.code == AUD_OK) continue;
-      host->refusedEdits.push_back(static_cast<uint32_t>(value.edit));
+      if (value.text != nullptr) {
+        node.refusedStrings.push_back(value.index);
+        refusedTexts.insert(*value.text);
+      }
+      // An asset several nodes refuse is one edit.
+      auto& places = host->refusedEdits;
+      const auto place = static_cast<uint32_t>(value.edit);
+      if (std::find(places.begin(), places.end(), place) == places.end()) {
+        places.push_back(place);
+      }
       if (error->code == AUD_OK) error->code = refused.code;
       if (!error->message.empty()) error->message += "; ";
       error->message += atEdit(value.edit, refused.message);
     }
   }
-  return error->code == AUD_OK;
+  if (error->code == AUD_OK) return true;
+  for (const HostAssetEntry& previous : document.movedAssets) {
+    takeBackAsset(host, previous);
+  }
+  // An asset that came with a string no node took is of no use either.
+  auto& assets = document.assets;
+  assets.erase(
+      std::remove_if(assets.begin(), assets.end(),
+                     [&](const HostAssetEntry& asset) {
+                       const std::string reference = kAssetPrefix + asset.id;
+                       return refusedTexts.count(reference) > 0 &&
+                              assetOf(before.assets, asset.id) == nullptr &&
+                              std::none_of(document.nodes.begin(),
+                                           document.nodes.end(),
+                                           [&](const HostNode& node) {
+                                             return namesAsset(node, reference);
+                                           });
+                     }),
+      assets.end());
+  return false;
 }
 
 // ............................................................................
@@ -2158,10 +2305,13 @@ AUD_EXPORT int32_t aud_host_edit(AudHost* host, const char* json,
       !applyTopology(host, &document, &error)) {
     return refuse(host, error);
   }
+  const Document before = std::move(host->document);
   host->document = std::move(document);
   if (revision != nullptr) *revision = host->revision;
-  if (!applyPending(host, &error)) return refuse(host, error);
-  return AUD_OK;
+  const bool all = applyPending(host, before, &error);
+  host->document.movedAssets.clear();
+  dropUnusedAssets(before, &host->document);
+  return all ? AUD_OK : refuse(host, error);
 }
 
 AUD_EXPORT int32_t aud_host_refused_edits(AudHost* host, uint32_t* edits,
@@ -2312,7 +2462,7 @@ AUD_EXPORT int32_t aud_host_set_param(AudHost* host, uint32_t id, float value,
   }
   const int32_t result = aud_graph_set_param(host->graph, node.handle,
                                              entry->index, value, ramp_frames);
-  if (result == AUD_OK) node.params[entry->index] = value;
+  if (result == AUD_OK) noteParam(host->graph, &node, entry->index, value);
   return result;
 }
 

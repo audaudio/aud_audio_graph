@@ -213,7 +213,10 @@ Die Engine hinter `src/aud_audio_graph.h`, gebaut auf den Verträgen von
 (`channels`) weiter, von den Noten nur die von `low_key` bis `high_key`, um
 `shift` Halbtöne verschoben, und legt mit `channel_out` alles auf einen Kanal.
 Note-off, Druck und Pedal folgen dem, was gedrückt wurde: Eine gehaltene Note
-endet dort, wo sie begann, auch wenn sich ein Parameter ändert. Noten jenseits der
+endet dort, wo sie begann, auch wenn sich ein Parameter ändert. Was sich zwei
+Kanäle danach teilen, Taste oder Pedal, endet mit dem letzten. All Notes Off
+beendet die Noten seines Kanals dort, wo sie klingen, und läuft nicht weiter,
+solange dort ein anderer Kanal spielt. Noten jenseits der
 Tasten 0 bis 127 entfallen; Events ohne Kanal laufen unverändert durch.
 
 ### Die Ressourcen des Prozesses (Ticket 25)
@@ -404,7 +407,9 @@ Liste von Änderungen - Knoten anlegen und entfernen, verbinden und trennen,
 dasselbe für Events, Parameter, Texte und Dateien - und wendet sie als eine
 Transaktion an: Erst wird alles geprüft, und eine Liste mit einer unpassenden
 Änderung ändert nichts. Ein Wert, den eine volle Warteschlange ablehnt, fehlt und
-wird mit dem Platz seiner Änderung genannt. `aud_host_save` schreibt danach das
+wird mit dem Platz seiner Änderung genannt; das Dokument ist immer das, was der
+Graph spielt, und nennt für einen Parameter den Wert seines spätesten Events.
+`aud_host_save` schreibt danach das
 geänderte Dokument, `aud_host_describe` dasselbe ohne die Zustandsdaten und ohne
 einen Knoten anzuhalten. Mit `resolve_path` in `AudHostOptions` gibt das
 Programm einem Ort einen Namen, etwa `shared:piano.sfz`, den das Dokument behält.

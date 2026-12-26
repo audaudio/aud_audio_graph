@@ -50,7 +50,8 @@ class AudRemoteGraph implements AudGraphClient {
 
   /// Opens the graph at the other end of [link]: asks for its document and its
   /// node types and waits for them. Throws an [AudGraphException] when the
-  /// link closes before they arrive.
+  /// link closes before they arrive, or when the instance refuses or sends
+  /// what this version does not understand.
   static Future<AudRemoteGraph> open(AudGraphLink link) async {
     final graph = AudRemoteGraph._(link);
     graph._subscription = link.received.listen(
@@ -84,9 +85,12 @@ class AudRemoteGraph implements AudGraphClient {
   final List<_Batch> _underWay = [];
   final List<_Edit> _waiting = [];
 
-  // The files string settings can name; the instance hears of one with the
-  // first setting that uses it.
-  final Map<String, AudGraphAsset> _assets = {};
+  // The files string settings can name: those of the document the instance
+  // sent last, and before them those of [addAsset]. The instance hears of one
+  // with the first setting that uses it.
+  Map<String, AudGraphAsset> _documentAssets = const {};
+  final Map<String, AudGraphAsset> _addedAssets = {};
+  AudGraphAsset? _asset(String id) => _addedAssets[id] ?? _documentAssets[id];
 
   int _nextHandle = 1;
   int _nextId = 1;
@@ -281,7 +285,7 @@ class AudRemoteGraph implements AudGraphClient {
           if (rampFrames != 0) 'rampFrames': rampFrames,
           'at': ?position,
         },
-        apply: (copy) => copy.nodes[node.handle]?.params[descriptor.id] = value,
+        apply: (copy) => copy.of(node)?.params[descriptor.id] = value,
       ),
     ]);
   }
@@ -297,7 +301,7 @@ class AudRemoteGraph implements AudGraphClient {
       ..._assetEdits(value),
       (
         json: {'op': 'string', 'node': node.name, 'key': id, 'value': value},
-        apply: (copy) => copy.nodes[node.handle]?.strings[id] = value,
+        apply: (copy) => copy.of(node)?.strings[id] = value,
       ),
     ]);
     return 0;
@@ -334,7 +338,7 @@ class AudRemoteGraph implements AudGraphClient {
   /// Adds the file [asset]. Whether it exists is known to the instance only: a
   /// setting that names a missing file is refused there.
   @override
-  void addAsset(AudGraphAsset asset) => _assets[asset.id] = asset;
+  void addAsset(AudGraphAsset asset) => _addedAssets[asset.id] = asset;
 
   /// The copy of the document, without the states of the nodes: the instance
   /// saves those with its own state.
@@ -348,7 +352,7 @@ class AudRemoteGraph implements AudGraphClient {
       name: name,
       inputChannels: _io.outputChannels,
       outputChannels: _io.inputChannels,
-      assets: List.unmodifiable(_assets.values),
+      assets: List.unmodifiable({..._documentAssets, ..._addedAssets}.values),
       nodes: [
         for (final node in _live.nodes.values)
           AudGraphDocumentNode(
@@ -419,7 +423,7 @@ class AudRemoteGraph implements AudGraphClient {
     final problems = preset.validate(descriptor);
     for (final value in preset.strings.values) {
       final asset = AudGraphAsset.idOf(value);
-      if (asset != null && !_assets.containsKey(asset)) {
+      if (asset != null && _asset(asset) == null) {
         problems.add('unknown asset $asset');
       }
     }
@@ -441,7 +445,7 @@ class AudRemoteGraph implements AudGraphClient {
   List<_Edit> _assetEdits(String value) {
     final id = AudGraphAsset.idOf(value);
     if (id == null) return const [];
-    final asset = _assets[id];
+    final asset = _asset(id);
     if (asset == null) {
       throw ArgumentError.value(value, 'value', 'Unknown asset');
     }
@@ -502,15 +506,26 @@ class AudRemoteGraph implements AudGraphClient {
   // Receiving
 
   void _receive(Map<String, Object?> json) {
-    switch (json['kind']) {
-      case 'document':
-        _onDocument(json);
-      case 'result':
-        _onResult(json);
-      case 'adopted':
-        _onAdopted((json['revision']! as num).toInt());
-      case 'message':
-        _onMessage(json);
+    if (isClosed) return;
+    try {
+      switch (json['kind']) {
+        case 'document':
+          _onDocument(json);
+        case 'result':
+          _onResult(json);
+        case 'adopted':
+          _onAdopted((json['revision']! as num).toInt());
+        case 'message':
+          _onMessage(json);
+      }
+    } catch (error) {
+      // A message this version does not understand. Without the first document
+      // there is no graph; later the others still count.
+      final problem = AudGraphException(
+        AUD_ERROR_INVALID_ARGUMENT,
+        'The instance sent a ${json['kind']} that cannot be read: $error',
+      );
+      _opened.isCompleted ? _errors.add(problem) : _end(problem);
     }
   }
 
@@ -518,6 +533,8 @@ class AudRemoteGraph implements AudGraphClient {
   // whenever somebody else changed the graph.
   void _onDocument(Map<String, Object?> json) {
     final types = json['types'];
+    // Before the answer to the opening, one that was meant for somebody else.
+    if (types == null && !_opened.isCompleted) return;
     if (types != null) {
       _nodeTypes = List.unmodifiable([
         for (final type in types as List)
@@ -528,46 +545,28 @@ class AudRemoteGraph implements AudGraphClient {
       json['document']! as Map<String, Object?>,
     );
     if (!_opened.isCompleted) {
-      _io = _ioOf(document.inputChannels, document.outputChannels);
-    }
-    for (final asset in document.assets) {
-      _assets[asset.id] = asset;
+      _io = AudNode.graph(
+        inputChannels: document.inputChannels,
+        outputChannels: document.outputChannels,
+      );
     }
     _confirmed = _copyOf(document);
+    _documentAssets = {for (final asset in document.assets) asset.id: asset};
     _rebuild();
     _onAdopted((json['revision'] as num?)?.toInt() ?? 0);
     if (!_opened.isCompleted) _opened.complete();
   }
 
-  static AudNode _ioOf(List<int> inputs, List<int> outputs) => AudNode(
-    handle: 0,
-    name: AudGraphDocument.graphId,
-    descriptor: AudNodeDescriptor(
-      typeId: 'aud.graph',
-      name: 'Graph',
-      inputBuses: [
-        for (var b = 0; b < outputs.length; b++)
-          AudBusDescriptor(id: 'out$b', defaultChannels: outputs[b]),
-      ],
-      outputBuses: [
-        for (var b = 0; b < inputs.length; b++)
-          AudBusDescriptor(id: 'in$b', defaultChannels: inputs[b]),
-      ],
-      eventInputs: const [AudEventPortDescriptor(id: 'events')],
-      eventOutputs: const [AudEventPortDescriptor(id: 'events')],
-    ),
-    inputChannels: outputs,
-    outputChannels: inputs,
-  );
-
-  // A copy of a document. A node that is there under its id and type keeps its
-  // handle, so that the nodes an app holds stay valid.
+  // A copy of a document. A node the instance had under its id and type keeps
+  // its handle, so that the nodes an app holds stay valid. The live copy does
+  // not count: there a node whose removal is under way is gone already, and
+  // one that waits may have the name of a node of somebody else.
   _Copy _copyOf(AudGraphDocument document) {
     final copy = _Copy()..transport = document.transport;
     final handles = {AudGraphDocument.graphId: 0};
     for (final entry in document.nodes) {
       final descriptor = _nodeTypes.firstWhere((t) => t.typeId == entry.typeId);
-      final known = _live.named(entry.id)?.node;
+      final known = _confirmed.named(entry.id)?.node;
       final same = known != null && known.typeId == entry.typeId;
       final node = AudNode(
         handle: same ? known.handle : _nextHandle++,
@@ -620,12 +619,16 @@ class AudRemoteGraph implements AudGraphClient {
 
   // The answer to an edit, or to a message that was refused.
   void _onResult(Map<String, Object?> json) {
-    final id = (json['id']! as num).toInt();
     final revision = (json['revision'] as num?)?.toInt() ?? 0;
     final code = (json['code'] as num?)?.toInt() ?? AUD_OK;
     final error = code == AUD_OK
         ? null
         : AudGraphException(code, json['message'] as String? ?? '');
+    if (!_opened.isCompleted) {
+      if (error != null) _end(error);
+      return;
+    }
+    final id = (json['id']! as num).toInt();
     final place = _underWay.indexWhere((batch) => batch.id == id);
     if (place < 0) {
       if (error != null) _errors.add(error);
@@ -672,9 +675,11 @@ class AudRemoteGraph implements AudGraphClient {
   }
 
   // Whether the audio thread has the transaction, or one after it.
-  bool _isAdopted(int id) => _revisions.entries.any(
-    (entry) => entry.key >= id && entry.value <= _adoptedRevision,
-  );
+  bool _isAdopted(int id) =>
+      id <= 0 ||
+      _revisions.entries.any(
+        (entry) => entry.key >= id && entry.value <= _adoptedRevision,
+      );
 
   void _completeAdopted() {
     for (final id in _awaited.keys.toList()) {
@@ -707,17 +712,22 @@ class AudRemoteGraph implements AudGraphClient {
   }
 
   // The link closed: nothing that is under way will be answered.
-  void _lost([Object? error, StackTrace? stackTrace]) {
-    if (isClosed) return;
-    final lost = _closed = const AudGraphException(
+  void _lost([Object? error, StackTrace? stackTrace]) => _end(
+    const AudGraphException(
       AUD_ERROR_STATE,
       'The link to the remote graph is closed.',
-    );
+    ),
+  );
+
+  void _end(AudGraphException lost) {
+    if (isClosed) return;
+    _closed = lost;
     if (!_opened.isCompleted) _opened.completeError(lost);
     for (final completer in _awaited.values.expand((list) => list)) {
       completer.completeError(lost);
     }
     _awaited.clear();
+    unawaited(_subscription.cancel());
     unawaited(_messages.close());
     unawaited(_errors.close());
   }
@@ -774,10 +784,42 @@ class _Copy {
     return null;
   }
 
-  bool has(int handle) => handle == 0 || nodes.containsKey(handle);
+  /// The node an edit of [node] reaches. The instance knows nodes by their
+  /// names only: when it refused to create [node], because somebody else had
+  /// taken the name, the edits behind it went to the node of that name.
+  _RemoteNode? of(AudNode node) => nodes[node.handle] ?? named(node.name);
 
-  void connect(AudConnection c) {
-    if (!has(c.from) || !has(c.to)) return;
+  int? _handle(AudNode node) => node.isGraph ? 0 : of(node)?.node.handle;
+
+  // Calls [edit] with the handles of both ends, if they are there.
+  void _between(
+    AudNode from,
+    AudNode to,
+    void Function(int from, int to) edit,
+  ) {
+    final (source, target) = (_handle(from), _handle(to));
+    if (source != null && target != null) edit(source, target);
+  }
+
+  void connect(
+    AudNode from,
+    int fromBus,
+    AudNode to,
+    int toBus, {
+    required bool lowLatency,
+  }) => _between(
+    from,
+    to,
+    (from, to) => _connect((
+      from: from,
+      fromBus: fromBus,
+      to: to,
+      toBus: toBus,
+      lowLatency: lowLatency,
+    )),
+  );
+
+  void _connect(AudConnection c) {
     final known = connections.indexWhere((other) => _sameEnds(other, c));
     if (known < 0) {
       connections.add(c);
@@ -786,18 +828,38 @@ class _Copy {
     }
   }
 
-  bool disconnect(AudConnection c) {
-    final before = connections.length;
-    connections.removeWhere((other) => _sameEnds(other, c));
-    return connections.length < before;
-  }
+  void disconnect(AudNode from, int fromBus, AudNode to, int toBus) => _between(
+    from,
+    to,
+    (from, to) => connections.removeWhere(
+      (c) =>
+          c.from == from &&
+          c.fromBus == fromBus &&
+          c.to == to &&
+          c.toBus == toBus,
+    ),
+  );
 
-  void connectEvents(AudEventConnection c) {
-    if (!has(c.from) || !has(c.to) || eventConnections.contains(c)) return;
-    eventConnections.add(c);
-  }
+  void connectEvents(AudNode from, int fromPort, AudNode to, int toPort) =>
+      _between(from, to, (from, to) {
+        final c = (from: from, fromPort: fromPort, to: to, toPort: toPort);
+        if (!eventConnections.contains(c)) eventConnections.add(c);
+      });
 
-  void remove(int handle) {
+  void disconnectEvents(AudNode from, int fromPort, AudNode to, int toPort) =>
+      _between(
+        from,
+        to,
+        (from, to) => eventConnections.remove((
+          from: from,
+          fromPort: fromPort,
+          to: to,
+          toPort: toPort,
+        )),
+      );
+
+  void remove(AudNode node) {
+    final handle = _handle(node);
     nodes.remove(handle);
     connections.removeWhere((c) => c.from == handle || c.to == handle);
     eventConnections.removeWhere((c) => c.from == handle || c.to == handle);
@@ -856,8 +918,8 @@ class _RemoteEdits implements AudGraphEdits {
     return AUD_OK;
   }
 
-  // The names of both ends, or the error of the engine for them.
-  (String, String, int) _ends(
+  // Both ends, or the error of the engine for them.
+  (AudNode, AudNode, int) _ends(
     int from,
     int fromPlace,
     int to,
@@ -867,7 +929,7 @@ class _RemoteEdits implements AudGraphEdits {
     final source = _node(from);
     final target = _node(to);
     if (source == null || target == null) {
-      return ('', '', AUD_ERROR_NOT_FOUND);
+      return (_graph.io, _graph.io, AUD_ERROR_NOT_FOUND);
     }
     final places = events
         ? (
@@ -880,11 +942,7 @@ class _RemoteEdits implements AudGraphEdits {
         fromPlace < places.$1 &&
         toPlace >= 0 &&
         toPlace < places.$2;
-    return (
-      source.name,
-      target.name,
-      fits ? AUD_OK : AUD_ERROR_INVALID_ARGUMENT,
-    );
+    return (source, target, fits ? AUD_OK : AUD_ERROR_INVALID_ARGUMENT);
   }
 
   @override
@@ -903,21 +961,18 @@ class _RemoteEdits implements AudGraphEdits {
       events: false,
     );
     if (code != AUD_OK) return code;
-    final connection = (
-      from: from,
-      fromBus: fromBus,
-      to: to,
-      toBus: toBus,
-      lowLatency: lowLatency,
+    return _add(
+      {
+        'op': 'connect',
+        'from': source.name,
+        'fromBus': fromBus,
+        'to': target.name,
+        'toBus': toBus,
+        'lowLatency': lowLatency,
+      },
+      (copy) =>
+          copy.connect(source, fromBus, target, toBus, lowLatency: lowLatency),
     );
-    return _add({
-      'op': 'connect',
-      'from': source,
-      'fromBus': fromBus,
-      'to': target,
-      'toBus': toBus,
-      'lowLatency': lowLatency,
-    }, (copy) => copy.connect(connection));
   }
 
   @override
@@ -931,13 +986,14 @@ class _RemoteEdits implements AudGraphEdits {
     );
     final known = _copy.connections.any((c) => _Copy._sameEnds(c, connection));
     if (!known) return AUD_ERROR_NOT_FOUND;
+    final (source, target) = (_node(from)!, _node(to)!);
     return _add({
       'op': 'disconnect',
-      'from': _node(from)!.name,
+      'from': source.name,
       'fromBus': fromBus,
-      'to': _node(to)!.name,
+      'to': target.name,
       'toBus': toBus,
-    }, (copy) => copy.disconnect(connection));
+    }, (copy) => copy.disconnect(source, fromBus, target, toBus));
   }
 
   @override
@@ -950,14 +1006,13 @@ class _RemoteEdits implements AudGraphEdits {
       events: true,
     );
     if (code != AUD_OK) return code;
-    final connection = (from: from, fromPort: fromPort, to: to, toPort: toPort);
     return _add({
       'op': 'connectEvents',
-      'from': source,
+      'from': source.name,
       'fromPort': fromPort,
-      'to': target,
+      'to': target.name,
       'toPort': toPort,
-    }, (copy) => copy.connectEvents(connection));
+    }, (copy) => copy.connectEvents(source, fromPort, target, toPort));
   }
 
   @override
@@ -966,13 +1021,14 @@ class _RemoteEdits implements AudGraphEdits {
     if (!_copy.eventConnections.contains(connection)) {
       return AUD_ERROR_NOT_FOUND;
     }
+    final (source, target) = (_node(from)!, _node(to)!);
     return _add({
       'op': 'disconnectEvents',
-      'from': _node(from)!.name,
+      'from': source.name,
       'fromPort': fromPort,
-      'to': _node(to)!.name,
+      'to': target.name,
       'toPort': toPort,
-    }, (copy) => copy.eventConnections.remove(connection));
+    }, (copy) => copy.disconnectEvents(source, fromPort, target, toPort));
   }
 
   @override
@@ -981,9 +1037,8 @@ class _RemoteEdits implements AudGraphEdits {
     final node = _node(handle);
     if (node == null) return AUD_ERROR_NOT_FOUND;
     _removed.add(handle);
-    return _add({
-      'op': 'remove',
-      'node': node.name,
-    }, (copy) => copy.remove(handle));
+    return _add({'op': 'remove', 'node': node.name}, (copy) {
+      copy.remove(node);
+    });
   }
 }

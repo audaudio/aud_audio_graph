@@ -9,7 +9,10 @@
 // can put them all on one channel. Every other event passes unchanged.
 //
 // What a note on became is kept until its note off, so that the note ends
-// where it began whatever the parameters do meanwhile; so are the pedals. The
+// where it began whatever the parameters do meanwhile; so are the pedals. A
+// message that ends all notes of a channel or resets its controllers ends
+// those the channel began, wherever they left; all notes off goes no further
+// when others play where it leaves. The
 // node is therefore not one that passes its events on in the terms of the ABI
 // (AUD_NODE_CAP_PASSES_EVENTS), which forbids to change them: the engine
 // closes the notes it gave the node, and the node hands the note offs on.
@@ -33,6 +36,12 @@ constexpr int32_t kHighestKey = 127;
 // The pedals whose release must follow the press: sustain and sostenuto.
 constexpr uint32_t kSustainController = 64;
 constexpr uint32_t kSostenutoController = 66;
+// The channel mode messages: all sound off, reset all controllers, all notes
+// off and the modes from omni off to poly, which end all notes too.
+constexpr uint32_t kAllSoundOff = 120;
+constexpr uint32_t kResetControllers = 121;
+constexpr uint32_t kAllNotesOff = 123;
+constexpr uint32_t kLastMode = 127;
 // Pitches in the attribute of a MIDI 2.0 note (7.9) and in the registered
 // per-note controller 3 (7.25) are absolute: they shift with the key.
 constexpr uint32_t kPitchAttribute = 3;
@@ -70,8 +79,12 @@ class NoteMap : public AudNodeBase {
       perNote(event);
     } else if (isPedal(event.words[0])) {
       pedal(event);
-    } else if (chosen(event.words[0])) {
+    } else if (!endsSome(event) && chosen(event.words[0])) {
       emit(event, channelOut(event.words[0]));
+      if (isController(event.words[0]) &&
+          aud_ump_note(event.words[0]) == kResetControllers) {
+        pressAgain(event);
+      }
     }
   }
 
@@ -98,8 +111,12 @@ class NoteMap : public AudNodeBase {
             status == AUD_UMP_STATUS_PER_NOTE_MANAGEMENT);
   }
 
+  static bool isController(uint32_t word0) {
+    return aud_ump_status(word0) == AUD_UMP_STATUS_CONTROL_CHANGE;
+  }
+
   static bool isPedal(uint32_t word0) {
-    return aud_ump_status(word0) == AUD_UMP_STATUS_CONTROL_CHANGE &&
+    return isController(word0) &&
            (aud_ump_note(word0) == kSustainController ||
             aud_ump_note(word0) == kSostenutoController);
   }
@@ -196,18 +213,43 @@ class NoteMap : public AudNodeBase {
                     std::max<int64_t>(0, moved));
   }
 
-  // Ends a held note with a note off of the kind of `event`.
+  // Ends what a mode message of the channel ends. True when it goes no further:
+  // it would also end what other channels play where it leaves.
+  bool endsSome(const AudEvent& event) {
+    const uint32_t word0 = event.words[0];
+    if (!isController(word0)) return false;
+    const uint32_t mode = aud_ump_note(word0);
+    const uint32_t from =
+        aud_ump_group(word0) << 8 | aud_ump_channel(word0);
+    if (mode == kResetControllers) {
+      for (uint32_t pedal = 0; pedal < 2; ++pedal) release(event, pedal);
+      return false;
+    }
+    if (mode != kAllSoundOff && (mode < kAllNotesOff || mode > kLastMode)) {
+      return false;
+    }
+    for (uint32_t i = numHeld_; i > 0; --i) {
+      if (held_[i - 1].key >> 8 == from) close(event, &held_[i - 1]);
+    }
+    if (mode != kAllSoundOff && mode != kAllNotesOff) return false;
+    const uint8_t channel = channelOut(word0);
+    return std::any_of(held_, held_ + numHeld_, [&](const Held& other) {
+      return other.key >> 16 == from >> 8 && other.channel == channel;
+    });
+  }
+
+  // Ends a held note with a note off of the kind of `event`, its own one or
+  // what ends it otherwise.
   void close(const AudEvent& event, Held* note) {
     AudEvent off = event;
-    if (aud_ump_is_note_on(event.words[0], event.words[1])) {
+    if (!aud_ump_is_note_off(event.words[0], event.words[1])) {
       const uint32_t group = aud_ump_group(event.words[0]);
+      const uint32_t key = note->key & 0x7F;
       if (aud_ump_message_type(event.words[0]) ==
           AUD_UMP_TYPE_MIDI2_CHANNEL_VOICE) {
-        aud_ump_midi2_note(group, 0, 0, aud_ump_note(event.words[0]), 0x8000, 0,
-                           0, off.words);
+        aud_ump_midi2_note(group, 0, 0, key, 0x8000, 0, 0, off.words);
       } else {
-        off.words[0] = aud_ump_midi1_word(group, 0x80,
-                                          aud_ump_note(event.words[0]), 64);
+        off.words[0] = aud_ump_midi1_word(group, 0x80, key, 64);
       }
     }
     const Held closed = *note;
@@ -246,30 +288,83 @@ class NoteMap : public AudNodeBase {
     }
   }
 
+  // Releases a pedal where the channel of `event` pressed it, unless another
+  // channel holds it there too. False when it was up.
+  bool release(const AudEvent& event, uint32_t pedal) {
+    const uint32_t word0 = event.words[0];
+    auto& channels = pedals_[pedal][aud_ump_group(word0)];
+    const uint8_t pressed = channels[aud_ump_channel(word0)];
+    if (pressed == 0) return false;
+    channels[aud_ump_channel(word0)] = 0;
+    if (std::find(channels, channels + kMidiChannels, pressed) !=
+        channels + kMidiChannels) {
+      return true;
+    }
+    AudEvent up = event;
+    up.words[0] = (word0 & ~0x7F00u) |
+                  (pedal == 0 ? kSustainController : kSostenutoController) << 8;
+    if (isMidi2(word0)) {
+      if (pressedBy(event)) up.words[1] = 0;
+    } else if (pressedBy(event)) {
+      up.words[0] &= ~0x7Fu;
+    }
+    emit(up, static_cast<uint8_t>(pressed - 1));
+    return true;
+  }
+
+  // Presses the pedals again that other channels hold where a reset of the
+  // channel of `event` lifted them.
+  void pressAgain(const AudEvent& event) {
+    const uint32_t word0 = event.words[0];
+    const uint8_t channel = channelOut(word0);
+    for (uint32_t pedal = 0; pedal < 2; ++pedal) {
+      if (!isHeldOn(pedal, word0, channel)) continue;
+      AudEvent down = event;
+      down.words[0] =
+          (word0 & ~0x7F7Fu) |
+          (pedal == 0 ? kSustainController : kSostenutoController) << 8;
+      if (isMidi2(word0)) {
+        down.words[1] = 0xFFFFFFFFu;
+      } else {
+        down.words[0] |= 0x7Fu;
+      }
+      emit(down, channel);
+    }
+  }
+
+  static bool isMidi2(uint32_t word0) {
+    return aud_ump_message_type(word0) == AUD_UMP_TYPE_MIDI2_CHANNEL_VOICE;
+  }
+
+  // Whether the value of a controller counts as pressed.
+  static bool pressedBy(const AudEvent& event) {
+    return isMidi2(event.words[0]) ? event.words[1] >= 0x80000000u
+                                   : aud_ump_midi1_data2(event.words[0]) >= 64;
+  }
+
   void pedal(const AudEvent& event) {
     const uint32_t word0 = event.words[0];
-    const bool midi2 =
-        aud_ump_message_type(word0) == AUD_UMP_TYPE_MIDI2_CHANNEL_VOICE;
-    const bool down = midi2 ? event.words[1] >= 0x80000000u
-                            : aud_ump_midi1_data2(word0) >= 64;
+    const uint32_t pedal = aud_ump_note(word0) == kSustainController ? 0 : 1;
     uint8_t& pressed =
-        pedals_[aud_ump_note(word0) == kSustainController ? 0 : 1]
-               [aud_ump_group(word0)][aud_ump_channel(word0)];
+        pedals_[pedal][aud_ump_group(word0)][aud_ump_channel(word0)];
+    const bool down = pressedBy(event);
     const bool passes = chosen(word0);
     const uint8_t channel = channelOut(word0);
     // It is released where it was pressed.
-    if (pressed != 0 && (!down || !passes || pressed != channel + 1)) {
-      AudEvent up = event;
-      if (down && midi2) up.words[1] = 0;
-      if (down && !midi2) up.words[0] &= ~0x7Fu;
-      emit(up, static_cast<uint8_t>(pressed - 1));
-      const bool same = pressed == channel + 1;
-      pressed = 0;
-      if (!down && same) return;
+    const bool same = pressed == channel + 1;
+    if ((!down || !passes || !same) && release(event, pedal) && !down && same) {
+      return;
     }
-    if (!passes) return;
+    if (!passes || (!down && isHeldOn(pedal, word0, channel))) return;
     if (down) pressed = static_cast<uint8_t>(channel + 1);
     emit(event, channel);
+  }
+
+  // Whether another channel holds the pedal down where this one would lift it.
+  bool isHeldOn(uint32_t pedal, uint32_t word0, uint8_t channel) const {
+    const auto& channels = pedals_[pedal][aud_ump_group(word0)];
+    return std::find(channels, channels + kMidiChannels, channel + 1) !=
+           channels + kMidiChannels;
   }
 
   const AudHostApi* host_;

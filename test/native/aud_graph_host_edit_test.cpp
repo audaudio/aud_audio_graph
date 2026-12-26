@@ -38,7 +38,7 @@ struct Folder {
                      ("aud_edit_" + std::to_string(std::random_device{}()));
     std::filesystem::create_directories(dir);
     path = dir.generic_string();
-    for (const char* name : {"/song.txt", "/other.txt"}) {
+    for (const char* name : {"/song.txt", "/other.txt", "/bad.txt"}) {
       FILE* file = std::fopen((path + name).c_str(), "w");
       if (file != nullptr) std::fclose(file);
     }
@@ -130,6 +130,42 @@ std::string text(const std::string& node, const std::string& key,
 std::string asset(const std::string& id, const std::string& path) {
   return "{\"op\": \"asset\", \"id\": " + quoted(id) +
          ", \"path\": " + quoted(path) + "}";
+}
+
+// The preset node, but it refuses a file named bad.
+void registerStrict(Fixture& f) {
+  static const AudNodeVTable vtable = [] {
+    AudNodeVTable strict = kPresetVTable;
+    strict.set_string = [](void* node, uint32_t key, const char* value) {
+      if (std::strstr(value, "bad") != nullptr) {
+        return static_cast<int32_t>(AUD_ERROR_INVALID_ARGUMENT);
+      }
+      return presetSetString(node, key, value);
+    };
+    return strict;
+  }();
+  static const AudNodeDescriptor descriptor = [] {
+    AudNodeDescriptor strict = kPresetDescriptor;
+    strict.type_id = "aud.test.strict";
+    strict.vtable = &vtable;
+    return strict;
+  }();
+  const AudHostApi* api = aud_graph_host_api(f.graph);
+  api->register_node_type(api->host, &descriptor);
+}
+
+std::string strict(const std::string& id, const std::string& file) {
+  return "{\"op\": \"create\", \"node\": {\"id\": " + quoted(id) +
+         ", \"type\": \"aud.test.strict\", \"preset\": {\"schema\": 1, "
+         "\"type\": \"aud.test.strict\", \"strings\": {\"file\": " +
+         quoted(file) + "}}}}";
+}
+
+std::string at(const std::string& node, const std::string& id, double value,
+               int64_t position) {
+  std::string edit = param(node, id, value);
+  edit.pop_back();
+  return edit + ", \"at\": " + std::to_string(position) + "}";
 }
 
 std::string listOf(const std::vector<std::string>& edits) {
@@ -280,6 +316,54 @@ AUD_TEST(host_edit_keeps_the_assets_that_are_used) {
   AUD_CHECK(h.edit(listOf({asset("song", "other.txt"),
                            text("one", "file", "plain")})) == AUD_OK);
   AUD_CHECK(one->file == "plain" && aud_host_num_assets(h.host) == 1);
+  // In the other order as well.
+  AUD_CHECK(h.edit(listOf({asset("song", "song.txt"),
+                           text("one", "file", "asset:song")})) == AUD_OK);
+  AUD_CHECK(h.edit(listOf({text("one", "file", "mine"),
+                           asset("song", "other.txt")})) == AUD_OK);
+  AUD_CHECK(one->file == "mine" && aud_host_num_assets(h.host) == 1);
+}
+
+AUD_TEST(host_edit_leaves_a_document_that_loads_when_a_node_refuses) {
+  Folder folder;
+  Fixture f;
+  registerStrict(f);
+  Host h(f, folder.path.c_str());
+  AUD_CHECK(h.edit(listOf({asset("song", "song.txt"),
+                           strict("one", "asset:song")})) == AUD_OK);
+  Preset* one = g_lastPreset;
+  AUD_CHECK(h.edit(listOf({constant("two", 0.5f, "\"file\": \"asset:song\"")})) ==
+            AUD_OK);
+  Preset* two = g_lastPreset;
+  const auto loads = [&] {
+    Fixture g;
+    registerStrict(g);
+    Host other(g, folder.path.c_str());
+    return other.load(h.save()) == AUD_OK;
+  };
+  // The path of an asset one of its nodes refuses: both keep the old one.
+  AUD_CHECK(h.edit(listOf({asset("song", "bad.txt")})) ==
+            AUD_ERROR_INVALID_ARGUMENT);
+  AUD_CHECK(h.revision > 0 && h.refused() == std::vector<uint32_t>({0}));
+  AUD_CHECK(one->file == folder.path + "/song.txt" && two->file == one->file);
+  AUD_CHECK(h.save().find("bad.txt") == std::string::npos && loads());
+  // One edit for two nodes that refuse it.
+  AUD_CHECK(h.edit(listOf({strict("three", "asset:song")})) == AUD_OK);
+  AUD_CHECK(h.edit(listOf({param("one", "a", 0.5), asset("song", "bad.txt")})) ==
+            AUD_ERROR_INVALID_ARGUMENT);
+  AUD_CHECK(h.refused() == std::vector<uint32_t>({1}));
+  // A string that is refused: the node still names its asset.
+  AUD_CHECK(h.edit(listOf({removal("two"), removal("three")})) == AUD_OK);
+  AUD_CHECK(h.edit(listOf({text("one", "file", "bad")})) ==
+            AUD_ERROR_INVALID_ARGUMENT);
+  AUD_CHECK(aud_host_num_assets(h.host) == 1 && loads());
+  // So is one whose asset came along with it.
+  AUD_CHECK(h.edit(listOf({asset("new", "bad.txt"),
+                           text("one", "file", "asset:new")})) ==
+            AUD_ERROR_INVALID_ARGUMENT);
+  AUD_CHECK(aud_host_num_assets(h.host) == 1 && loads());
+  AUD_CHECK(h.edit(listOf({text("one", "file", "good")})) == AUD_OK);
+  AUD_CHECK(aud_host_num_assets(h.host) == 0 && loads());
 }
 
 AUD_TEST(host_finds_assets_at_the_places_of_its_program) {
@@ -555,6 +639,40 @@ AUD_TEST(host_edit_sets_a_parameter_at_its_time) {
   AUD_CHECK(h.revision > 0 && h.refused() == std::vector<uint32_t>({0}));
 }
 
+AUD_TEST(host_edit_knows_what_timed_parameters_come_to) {
+  Fixture f;
+  Host h(f);
+  AUD_CHECK(h.edit(chain()) == AUD_OK);
+  Preset* two = g_lastPreset;
+  aud_graph_start(f.graph);
+  f.render(256);
+  const uint32_t id = aud_host_param_id("two", "a");
+  const auto agree = [&](float expected) {
+    float value = -1;
+    aud_host_get_param(h.host, id, &value);
+    AUD_CHECK(value == expected);
+    for (int i = 0; i < 8; ++i) f.render(256);
+    AUD_CHECK(two->a == expected);
+  };
+  const auto now = [&] { return aud_graph_sample_position(f.graph); };
+  // The latest one counts, not the last in the list.
+  AUD_CHECK(h.edit(listOf({at("two", "a", 0.75, now() + 1000),
+                           at("two", "a", 0.25, now() + 500)})) == AUD_OK);
+  agree(0.75f);
+  // What is set meanwhile sounds until the event comes.
+  AUD_CHECK(h.edit(listOf({at("two", "a", 0.5, now() + 1000)})) == AUD_OK);
+  AUD_CHECK(h.edit(listOf({param("two", "a", 0.125)})) == AUD_OK);
+  AUD_CHECK(aud_host_set_param(h.host, id, 0.0625f, 0) == AUD_OK);
+  agree(0.5f);
+  // Once it came, and with a time that is over, the next one counts.
+  AUD_CHECK(h.edit(listOf({at("two", "a", 0.25, now() - 100)})) == AUD_OK);
+  agree(0.25f);
+  AUD_CHECK(h.edit(listOf({param("two", "a", 0.125)})) == AUD_OK);
+  agree(0.125f);
+  AUD_CHECK(h.edit(listOf({at("two", "a", 0.75, INT64_MIN + 1024)})) == AUD_OK);
+  agree(0.75f);
+}
+
 AUD_TEST(host_describes_the_document_without_the_states) {
   Fixture f;
   Host h(f);
@@ -597,6 +715,25 @@ AUD_TEST(host_edit_keeps_the_document_within_its_length) {
   AUD_CHECK(h.edit(listOf({text("two", "name", quotes)})) ==
             AUD_ERROR_CAPACITY);
   AUD_CHECK(h.edit(listOf({param("two", "a", 0.5)})) == AUD_OK);
+  // Ids count as texts do.
+  const std::string id(15000, 'n');
+  AUD_CHECK(h.edit(listOf({constant(id, 0.5f)})) == AUD_ERROR_CAPACITY);
+}
+
+AUD_TEST(host_edit_shortens_a_document_that_was_too_long) {
+  Fixture f;
+  Host h(f);
+  const std::string half(8000, 'x');
+  AUD_CHECK(h.edit(chain()) == AUD_OK);
+  AUD_CHECK(h.edit(listOf({text("one", "name", half + half)})) == AUD_OK);
+  Fixture g;
+  Host limited(g, nullptr, 10000);
+  AUD_CHECK(limited.load(h.save()) == AUD_OK);
+  AUD_CHECK(limited.edit(listOf({text("one", "name", half + half + "x")})) ==
+            AUD_ERROR_CAPACITY);
+  AUD_CHECK(limited.edit(listOf({link("disconnect", "one", "mix")})) == AUD_OK);
+  AUD_CHECK(limited.edit(listOf({text("one", "name", half + half.substr(99))})) ==
+            AUD_OK);
 }
 
 AUD_TEST(host_lists_the_node_types) {
