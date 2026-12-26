@@ -332,6 +332,38 @@ class AudRemoteGraph implements AudGraphClient {
     });
   }
 
+  // ...........................................................................
+  /// Plays the MIDI 1.0 channel voice message [bytes] on [node] alone, in the
+  /// next block. The instance ends the notes that are held when the link
+  /// closes.
+  void sendMidi(AudNode node, List<int> bytes) {
+    _checkOpen();
+    final what = 'play ${node.name}';
+    if (!_live.nodes.containsKey(node.handle)) _fail(AUD_ERROR_NOT_FOUND, what);
+    if (_isWaiting(node)) _fail(AUD_ERROR_STATE, what);
+    if (node.descriptor.eventInputs.isEmpty) {
+      _fail(AUD_ERROR_UNSUPPORTED, what);
+    }
+    if (!isChannelVoice(bytes)) _fail(AUD_ERROR_INVALID_ARGUMENT, what);
+    _link.send({
+      'kind': 'midi',
+      'id': _nextId++,
+      'node': node.name,
+      'bytes': bytes,
+    });
+  }
+
+  /// Whether [bytes] are one complete MIDI 1.0 channel voice message
+  static bool isChannelVoice(List<int> bytes) =>
+      bytes.isNotEmpty &&
+      bytes.first >= 0x80 &&
+      bytes.first < 0xF0 &&
+      // Program change and channel pressure have one data byte
+      bytes.length ==
+          (const {0xC0, 0xD0}.contains(bytes.first & 0xF0) ? 2 : 3) &&
+      bytes.skip(1).every((byte) => byte >= 0 && byte < 0x80);
+
+  // ...........................................................................
   @override
   Stream<AudNodeMessage> get messages => _messages.stream;
 

@@ -27,6 +27,9 @@ found in the LICENSE file in the root of this package.
   empty as one of the graph. Saved again, it names the inputs of the graph. Another
   number of channels is refused as before
 - `AudTapLevels.fromMessage` reads `clipped` as an int or as an `AudOscInt64`
+- New is `AudRemoteGraph.sendMidi`: a message for one node alone, e.g. to try an
+  instrument. New is `aud_host_check_preset`, too: whether a preset fits, without
+  applying it
 
 ## Result
 

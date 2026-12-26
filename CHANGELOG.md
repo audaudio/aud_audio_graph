@@ -5,9 +5,11 @@
 ### Changed
 
 - Load a document from before a graph had inputs
+- Play one node of a graph in another process
 
-Take a document without inputs as one of the graph
-Read the levels of a tap that come as 64 bit integers
+Add AudRemoteGraph.sendMidi
+Add aud_host_check_preset
+Refuse a document without inputs that listens to one
 
 ## 1.3.0 - 2026-12-26
 

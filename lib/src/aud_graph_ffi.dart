@@ -1234,7 +1234,14 @@ class AudGraphFfi implements AudGraph {
         'The buses of the document do not match the graph',
       );
     }
-    final problems = document.validate();
+    final problems = [
+      ...document.validate(),
+      // Without inputs there is no bus such a connection could start at
+      if (document.inputChannels.isEmpty)
+        for (final connection in document.connections)
+          if (connection.from == AudGraphDocument.graphId)
+            'the document has no input for ${connection.to}',
+    ];
     if (problems.isNotEmpty) {
       throw ArgumentError.value(document, 'document', problems.join('; '));
     }

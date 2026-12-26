@@ -1052,6 +1052,17 @@ void main() {
           ),
           throwsArgumentError,
         );
+        // It says it has no input, and yet listens to one
+        expect(
+          () => graph.load(
+            const AudGraphDocument(
+              outputChannels: [1],
+              nodes: [AudGraphDocumentNode(id: 'a', typeId: AudTap.typeId)],
+              connections: [AudGraphConnection(from: 'graph', to: 'a')],
+            ),
+          ),
+          throwsArgumentError,
+        );
         expect(
           () => AudGraphFfi.fromDocument(
             const AudGraphDocument(

@@ -28,6 +28,9 @@ found in the LICENSE file in the root of this package.
   `inputChannels` als eines des Graphen. Neu gespeichert nennt es dessen Eingänge. Eine
   andere Zahl von Kanälen wird abgelehnt wie bisher
 - `AudTapLevels.fromMessage` liest `clipped` als int oder als `AudOscInt64`
+- Neu ist `AudRemoteGraph.sendMidi`: eine Nachricht für einen Knoten allein, etwa um
+  ein Instrument vorzuhören. Neu ist auch `aud_host_check_preset`: ob ein Preset
+  passt, ohne es anzuwenden
 
 ## Ergebnis
 

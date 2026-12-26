@@ -430,6 +430,58 @@ void main() {
       expect(errors, [isError('AUD_ERROR_CAPACITY')]);
     });
 
+    test('plays MIDI on one node', () async {
+      final map = graph.createNode(AudNoteMap.typeId, name: 'map');
+      graph.transaction((_) {});
+      await settle();
+      graph
+        ..sendMidi(map, const [0x90, 60, 100])
+        ..sendMidi(map, const [0xC0, 5]);
+      await settle();
+      final [note, program] = peer.heard.sublist(peer.heard.length - 2);
+      expect(note, {
+        'kind': 'midi',
+        'id': note['id'],
+        'node': 'map',
+        'bytes': [0x90, 60, 100],
+      });
+      expect(program['bytes'], [0xC0, 5]);
+
+      final deaf = graph.createNode(
+        'aud.graph.feedback',
+        name: 'deaf',
+        inputChannels: const [1],
+        outputChannels: const [1],
+      );
+      expect(
+        () => graph.sendMidi(deaf, const [0x90, 60, 100]),
+        throwsCode('AUD_ERROR_STATE'),
+      );
+      graph.transaction((_) {});
+      expect(
+        () => graph.sendMidi(deaf, const [0x90, 60, 100]),
+        throwsCode('AUD_ERROR_UNSUPPORTED'),
+      );
+      for (final bytes in const [
+        <int>[],
+        [60, 60, 100],
+        [0xF8],
+        [0x90, 60],
+        [0x90, 128, 1],
+        [0xC0, 1, 1],
+      ]) {
+        expect(
+          () => graph.sendMidi(map, bytes),
+          throwsCode('AUD_ERROR_INVALID_ARGUMENT'),
+        );
+      }
+      graph.transaction((tx) => tx.remove(map));
+      expect(
+        () => graph.sendMidi(map, const [0x90, 60, 100]),
+        throwsCode('AUD_ERROR_NOT_FOUND'),
+      );
+    });
+
     test('fails what is awaited when the link closes', () async {
       final a = filter('a');
       final revision = graph.transaction((tx) => tx.connect(a, graph.io));

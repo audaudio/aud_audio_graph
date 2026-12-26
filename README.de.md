@@ -444,7 +444,8 @@ Busse und Bereiche, bevor er sendet. Was die andere Seite ablehnt, wird
 zurückgenommen; die Änderungen dahinter bleiben. Als Zeit kennt er nur die
 Sample-Position des anderen Graphen. Einen Fehler, den erst das Übersetzen
 findet, etwa einen Kreis, liefert `adopted`; `AudGraph` wirft ihn aus
-`transaction`.
+`transaction`. `sendMidi` spielt eine MIDI-Nachricht auf einem Knoten allein; die
+andere Seite beendet gehaltene Noten, wenn die Verbindung schließt.
 
 ### Der Realtime-Vertrag unter Test
 

@@ -505,6 +505,14 @@ AUD_TEST(host_applies_presets_and_relinks_assets) {
       "{\"schema\": 1, \"type\": \"aud.test.preset\", \"params\": {\"b\": 1, \"nope\": 2}}";
   AUD_CHECK(aud_host_apply_preset(host, "preset", bad, std::strlen(bad)) == AUD_ERROR_NOT_FOUND);
   AUD_CHECK(aud_host_get_param(host, b, &value) == AUD_OK && value == 55.0f);
+  // A check says the same and changes nothing.
+  const char* other =
+      "{\"schema\": 1, \"type\": \"aud.test.preset\", \"params\": {\"b\": 7}}";
+  AUD_CHECK(aud_host_check_preset(host, "preset", other, std::strlen(other)) == AUD_OK);
+  AUD_CHECK(aud_host_get_param(host, b, &value) == AUD_OK && value == 55.0f);
+  AUD_CHECK(aud_host_check_preset(host, "preset", bad, std::strlen(bad)) == AUD_ERROR_NOT_FOUND);
+  AUD_CHECK(aud_host_check_preset(host, "nothing", other, std::strlen(other)) == AUD_ERROR_NOT_FOUND);
+  AUD_CHECK(aud_host_check_preset(nullptr, "preset", other, 1) == AUD_ERROR_INVALID_ARGUMENT);
   // A state blob through the preset.
   const std::string withState =
       "{\"schema\": 1, \"type\": \"aud.test.preset\", \"state\": \"" +

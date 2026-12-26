@@ -859,6 +859,23 @@ external int aud_host_asset(
   ffi.Pointer<AudHostAsset> out,
 );
 
+/// [control] Whether aud_host_apply_preset would take the preset for the node
+/// `node_id`: AUD_OK, or what the validation refuses. Changes nothing.
+@ffi.Native<
+  ffi.Int32 Function(
+    ffi.Pointer<AudHost>,
+    ffi.Pointer<ffi.Char>,
+    ffi.Pointer<ffi.Char>,
+    ffi.Size,
+  )
+>()
+external int aud_host_check_preset(
+  ffi.Pointer<AudHost> host,
+  ffi.Pointer<ffi.Char> node_id,
+  ffi.Pointer<ffi.Char> json,
+  int length,
+);
+
 /// [control] Creates a host over a graph; the host never destroys the
 /// graph. NULL for an invalid argument.
 @ffi.Native<
@@ -922,7 +939,12 @@ external void aud_host_destroy(ffi.Pointer<AudHost> host);
 /// a time; what a node or a full queue refuses is left out, the rest is applied,
 /// the call returns the code of the first refusal, aud_host_last_error names each
 /// by the place of its edit and aud_host_refused_edits lists the places.
-/// `revision` (NULL to ignore it) is not 0 then: the edits are in.
+/// `revision` (NULL to ignore it) is not 0 then: the edits are in. An asset
+/// keeps its old path when a node that names it refuses the new one.
+///
+/// The document has the value each parameter will be in the end: that of the
+/// event with the latest time, as long as one waits, also when another value
+/// was set after it was sent.
 ///
 /// It is the revision to wait for in aud_graph_revision; edits that set values
 /// only commit nothing and return the last one. An asset whose last use the
