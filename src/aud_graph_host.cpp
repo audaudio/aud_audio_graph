@@ -17,6 +17,8 @@
 #include <cstdio>
 #include <cstring>
 #include <functional>
+#include <iterator>
+#include <memory>
 #include <new>
 #include <string>
 #include <utility>
@@ -70,12 +72,21 @@ std::string withCode(const std::string& message, int32_t code) {
 // ............................................................................
 // The loaded document
 
+// What a list of edits did to a connection that the graph does not have yet.
+enum class LinkEdit : uint8_t { none, changed, added };
+
 struct HostConnection {
   std::string from;
   uint32_t fromBus = 0;
   std::string to;
   uint32_t toBus = 0;
   bool lowLatency = false;
+  LinkEdit edit = LinkEdit::none;
+
+  bool sameEnds(const HostConnection& other) const {
+    return from == other.from && fromBus == other.fromBus && to == other.to &&
+           toBus == other.toBus;
+  }
 };
 
 struct HostEventConnection {
@@ -83,7 +94,17 @@ struct HostEventConnection {
   uint32_t fromPort = 0;
   std::string to;
   uint32_t toPort = 0;
+  LinkEdit edit = LinkEdit::none;
+
+  bool sameEnds(const HostEventConnection& other) const {
+    return from == other.from && fromPort == other.fromPort && to == other.to &&
+           toPort == other.toPort;
+  }
 };
+
+// A string setting; shared, because an instrument given as text can have
+// megabytes and a list of edits is tried on a copy of the document.
+using HostText = std::shared_ptr<const std::string>;
 
 struct HostAssetEntry {
   std::string id;
@@ -94,11 +115,21 @@ struct HostAssetEntry {
 
 // What a preset sets, read and checked against the node's type.
 struct PresetParts {
-  std::vector<std::pair<uint32_t, float>> params;         // index, value
-  std::vector<std::pair<uint32_t, std::string>> strings;  // slot, raw value
+  std::vector<std::pair<uint32_t, float>> params;      // index, value
+  std::vector<std::pair<uint32_t, HostText>> strings;  // slot, raw value
   bool hasState = false;
   std::vector<uint8_t> state;
   uint32_t stateVersion = 0;
+};
+
+// A value an edit sets on a node that is there already; it follows the
+// commit of the topology.
+struct HostEditValue {
+  size_t edit = 0;     // the place in the list of edits
+  uint32_t index = 0;  // of the parameter, or the slot of the string key
+  HostText text;       // the raw value of a string; NULL for a parameter
+  float value = 0;
+  uint32_t rampFrames = 0;
 };
 
 struct HostNode {
@@ -109,10 +140,10 @@ struct HostNode {
   std::vector<uint32_t> inputChannels;
   std::vector<uint32_t> outputChannels;
   uint32_t delayFrames = 0;
-  std::vector<float> params;         // the current values by index
-  std::vector<std::string> strings;  // by string key slot, raw values
-  std::vector<bool> stringSet;
-  PresetParts preset;  // what the document's preset sets
+  std::vector<float> params;      // the current values by index
+  std::vector<HostText> strings;  // by string key slot, raw; NULL when not set
+  PresetParts preset;  // what the document's preset sets, until it is applied
+  std::vector<HostEditValue> pending;  // what edits set, until it is applied
 };
 
 struct HostParamEntry {
@@ -150,6 +181,7 @@ struct AudHost {
   std::string baseDirectory;
   std::string lastError;
   aud::Document document;
+  uint32_t revision = 0;  // of the last transaction of the host
 };
 
 namespace aud {
@@ -399,14 +431,14 @@ bool readPresetStrings(const Json& json, const std::string& what,
                          "unknown asset " + assetIdOf(raw) + " in string " +
                              member.first + " of node " + nodeId);
     }
-    parts->strings.emplace_back(slot, raw);
+    parts->strings.emplace_back(slot, std::make_shared<const std::string>(raw));
   }
   // Applied in the order of the node's string keys, whatever the order of
   // the JSON: a key may depend on one before it, e.g. the text of the
   // sampler on its virtual path (ticket 25).
   std::stable_sort(parts->strings.begin(), parts->strings.end(),
-                   [](const std::pair<uint32_t, std::string>& a,
-                      const std::pair<uint32_t, std::string>& b) {
+                   [](const std::pair<uint32_t, HostText>& a,
+                      const std::pair<uint32_t, HostText>& b) {
                      return a.first < b.first;
                    });
   return true;
@@ -579,8 +611,7 @@ bool readNode(AudGraph* graph, const Json& json, Document* document,
   for (uint32_t i = 0; i < d->num_params; ++i) {
     node.params[i] = d->params[i].default_value;
   }
-  node.strings.assign(d->num_string_keys, std::string());
-  node.stringSet.assign(d->num_string_keys, false);
+  node.strings.assign(d->num_string_keys, nullptr);
   if (const Json* preset = json.find("preset")) {
     if (!readPreset(*preset, node.id, node.type, d, document->assets,
                     &node.preset, error)) {
@@ -918,7 +949,7 @@ bool applyParts(AudGraph* graph, const PresetParts& parts,
   const AudNodeDescriptor* d = node->descriptor;
   for (const auto& string : parts.strings) {
     const uint32_t slot = string.first;
-    const std::string value = stringValue(assets, string.second);
+    const std::string value = stringValue(assets, *string.second);
     // A positive result is the id of a load the node started on a worker
     // (ticket 25); aud_host_wait_loads waits for it.
     const int32_t result = aud_graph_set_string(
@@ -930,7 +961,6 @@ bool applyParts(AudGraph* graph, const PresetParts& parts,
                                           result));
     }
     node->strings[slot] = string.second;
-    node->stringSet[slot] = true;
   }
   if (parts.hasState) {
     const int32_t result = aud_graph_node_load_state(
@@ -1032,6 +1062,7 @@ bool applyDocument(AudHost* host, Document* document, Error* error) {
     if (!applyParts(graph, node.preset, document->assets, &node, error)) {
       return undo();
     }
+    node.preset = PresetParts();
   }
   for (const HostNode& previous : host->document.nodes) {
     aud_graph_remove_node(graph, previous.handle);
@@ -1042,7 +1073,650 @@ bool applyDocument(AudHost* host, Document* document, Error* error) {
     error->fail(revision, withCode("the document does not compile", revision));
     return undo();
   }
+  host->revision = static_cast<uint32_t>(revision);
   return true;
+}
+
+// ............................................................................
+// Editing the document
+//
+// A list of edits is read into a copy of the document, in its order and with
+// the checks of a load. Only when all of it fits is the graph touched: the new
+// nodes are created with their values, the topology is committed, and then the
+// nodes that stay take theirs.
+
+bool endsAt(const std::string& id, const std::string& from,
+            const std::string& to) {
+  return from == id || to == id;
+}
+
+const Json* member(const Json& edit, const char* key, Json::Kind kind) {
+  const Json* value = edit.find(key);
+  return value != nullptr && value->kind == kind ? value : nullptr;
+}
+
+// The node an edit names, or NULL with the error written.
+HostNode* editedNode(const Json& edit, Document* document, Error* error) {
+  const Json* id = member(edit, "node", Json::Kind::string);
+  if (id == nullptr) {
+    error->fail(AUD_ERROR_INVALID_ARGUMENT, "the edit needs a node");
+    return nullptr;
+  }
+  HostNode* node = nodeOf(*document, id->string);
+  if (node == nullptr) {
+    error->fail(AUD_ERROR_NOT_FOUND, "unknown node " + id->string);
+  }
+  return node;
+}
+
+// The connection an edit describes, with the checks of a document.
+template <class Connection>
+bool readLink(const Json& edit,
+              bool (*read)(const Json&, Document*, Error*),
+              std::vector<Connection> Document::*list, Document* document,
+              Connection* out, Error* error) {
+  Json ends = edit;
+  ends.object.erase(
+      std::remove_if(ends.object.begin(), ends.object.end(),
+                     [](const auto& entry) { return entry.first == "op"; }),
+      ends.object.end());
+  if (!read(ends, document, error)) return false;
+  *out = (document->*list).back();
+  (document->*list).pop_back();
+  return true;
+}
+
+template <class Connection>
+typename std::vector<Connection>::iterator linkOf(
+    std::vector<Connection>& links, const Connection& link) {
+  return std::find_if(
+      links.begin(), links.end(),
+      [&](const Connection& other) { return other.sameEnds(link); });
+}
+
+template <class Connection>
+bool eraseLink(std::vector<Connection>* links, const Connection& link,
+               Error* error) {
+  if (linkOf(*links, link) == links->end()) {
+    return error->fail(AUD_ERROR_NOT_FOUND, link.from +
+                                                " is not connected to " +
+                                                link.to);
+  }
+  links->erase(std::remove_if(links->begin(), links->end(),
+                              [&](const Connection& other) {
+                                return other.sameEnds(link);
+                              }),
+               links->end());
+  return true;
+}
+
+bool readConnectEdit(const Json& edit, Document* document, Error* error) {
+  HostConnection link;
+  if (!readLink(edit, readConnection, &Document::audio, document, &link,
+                error)) {
+    return false;
+  }
+  const auto known = linkOf(document->audio, link);
+  if (known == document->audio.end()) {
+    link.edit = LinkEdit::added;
+    document->audio.push_back(link);
+  } else if (known->lowLatency != link.lowLatency) {
+    known->lowLatency = link.lowLatency;
+    if (known->edit == LinkEdit::none) known->edit = LinkEdit::changed;
+  }
+  return true;
+}
+
+bool readConnectEventsEdit(const Json& edit, Document* document,
+                           Error* error) {
+  HostEventConnection link;
+  if (!readLink(edit, readEventConnection, &Document::events, document, &link,
+                error)) {
+    return false;
+  }
+  if (linkOf(document->events, link) == document->events.end()) {
+    link.edit = LinkEdit::added;
+    document->events.push_back(link);
+  }
+  return true;
+}
+
+bool readDisconnectEdit(const Json& edit, Document* document, Error* error) {
+  HostConnection link;
+  return readLink(edit, readConnection, &Document::audio, document, &link,
+                  error) &&
+         eraseLink(&document->audio, link, error);
+}
+
+bool readDisconnectEventsEdit(const Json& edit, Document* document,
+                              Error* error) {
+  HostEventConnection link;
+  return readLink(edit, readEventConnection, &Document::events, document,
+                  &link, error) &&
+         eraseLink(&document->events, link, error);
+}
+
+bool readCreateEdit(AudHost* host, const Json& edit, Document* document,
+                    Error* error) {
+  const Json* node = member(edit, "node", Json::Kind::object);
+  if (node == nullptr) {
+    return error->fail(AUD_ERROR_INVALID_ARGUMENT,
+                       "create needs a node of the document schema");
+  }
+  return knownKeys(edit, {"op", "node"}, "create", error) &&
+         readNode(host->graph, *node, document, error);
+}
+
+bool readRemoveEdit(const Json& edit, Document* document, Error* error) {
+  if (!knownKeys(edit, {"op", "node"}, "remove", error)) return false;
+  const HostNode* node = editedNode(edit, document, error);
+  if (node == nullptr) return false;
+  const std::string id = node->id;
+  const auto touches = [&](const auto& link) {
+    return endsAt(id, link.from, link.to);
+  };
+  auto& audio = document->audio;
+  audio.erase(std::remove_if(audio.begin(), audio.end(), touches), audio.end());
+  auto& events = document->events;
+  events.erase(std::remove_if(events.begin(), events.end(), touches),
+               events.end());
+  document->nodes.erase(document->nodes.begin() +
+                        (node - document->nodes.data()));
+  return true;
+}
+
+// Sets a value on a node: a new one takes it with its preset, one that is
+// there after the commit. Of several strings for one key only the last
+// reaches the node, which may load what it names.
+void setValue(HostNode* node, HostEditValue value) {
+  if (node->handle != 0) {
+    auto& pending = node->pending;
+    if (value.text != nullptr) {
+      pending.erase(std::remove_if(pending.begin(), pending.end(),
+                                   [&](const HostEditValue& other) {
+                                     return other.text != nullptr &&
+                                            other.index == value.index;
+                                   }),
+                    pending.end());
+    }
+    pending.push_back(std::move(value));
+    return;
+  }
+  if (value.text == nullptr) {
+    node->preset.params.emplace_back(value.index, value.value);
+    return;
+  }
+  auto& strings = node->preset.strings;
+  const auto known = std::find_if(
+      strings.begin(), strings.end(),
+      [&](const auto& entry) { return entry.first == value.index; });
+  if (known != strings.end()) {
+    known->second = value.text;
+    return;
+  }
+  // In the order of the node's string keys, as readPresetStrings has them.
+  strings.insert(std::find_if(strings.begin(), strings.end(),
+                              [&](const auto& entry) {
+                                return entry.first > value.index;
+                              }),
+                 {value.index, value.text});
+}
+
+bool readParamEdit(const Json& edit, size_t place, Document* document,
+                   Error* error) {
+  if (!knownKeys(edit, {"op", "node", "param", "value", "rampFrames"}, "param",
+                 error)) {
+    return false;
+  }
+  HostNode* node = editedNode(edit, document, error);
+  if (node == nullptr) return false;
+  const Json* param = member(edit, "param", Json::Kind::string);
+  const Json* value = member(edit, "value", Json::Kind::number);
+  const Json* ramp = edit.find("rampFrames");
+  if (param == nullptr || value == nullptr ||
+      (ramp != nullptr && (!ramp->isInteger() || ramp->integer() < 0 ||
+                           ramp->integer() > UINT32_MAX))) {
+    return error->fail(AUD_ERROR_INVALID_ARGUMENT,
+                       "param needs a param, a value and whole rampFrames");
+  }
+  // The checks of a preset, for this one value.
+  Json preset = Json::ofObject();
+  Json params = Json::ofObject();
+  params.set(param->string, *value);
+  preset.set("params", std::move(params));
+  PresetParts parts;
+  if (!readPresetParams(preset, "the edit", node->id, node->descriptor, &parts,
+                        error)) {
+    return false;
+  }
+  HostEditValue set;
+  set.edit = place;
+  set.index = parts.params[0].first;
+  set.value = parts.params[0].second;
+  if (ramp != nullptr) set.rampFrames = static_cast<uint32_t>(ramp->integer());
+  setValue(node, std::move(set));
+  return true;
+}
+
+bool readStringEdit(const Json& edit, size_t place, Document* document,
+                    Error* error) {
+  if (!knownKeys(edit, {"op", "node", "key", "value"}, "string", error)) {
+    return false;
+  }
+  HostNode* node = editedNode(edit, document, error);
+  if (node == nullptr) return false;
+  const Json* key = member(edit, "key", Json::Kind::string);
+  const Json* value = member(edit, "value", Json::Kind::string);
+  if (key == nullptr || value == nullptr) {
+    return error->fail(AUD_ERROR_INVALID_ARGUMENT,
+                       "string needs a key and a value");
+  }
+  Json preset = Json::ofObject();
+  Json strings = Json::ofObject();
+  strings.set(key->string, *value);
+  preset.set("strings", std::move(strings));
+  PresetParts parts;
+  if (!readPresetStrings(preset, "the edit", node->id, node->descriptor,
+                         document->assets, &parts, error)) {
+    return false;
+  }
+  HostEditValue set;
+  set.edit = place;
+  set.index = parts.strings[0].first;
+  set.text = parts.strings[0].second;
+  setValue(node, std::move(set));
+  return true;
+}
+
+// Whether a string setting of the node will name the asset `reference`.
+bool namesAsset(const HostNode& node, const std::string& reference) {
+  for (uint32_t slot = 0; slot < node.strings.size(); ++slot) {
+    HostText text = node.strings[slot];
+    for (const auto& string : node.preset.strings) {
+      if (string.first == slot) text = string.second;
+    }
+    for (const HostEditValue& value : node.pending) {
+      if (value.text != nullptr && value.index == slot) text = value.text;
+    }
+    if (text != nullptr && *text == reference) return true;
+  }
+  return false;
+}
+
+// Adds an asset, or gives one the document has another path; the nodes that
+// name it take the new path.
+bool readAssetEdit(AudHost* host, const Json& edit, size_t place,
+                   Document* document, Error* error) {
+  Json entry = Json::ofObject();
+  for (const auto& part : edit.object) {
+    if (part.first != "op") entry.set(part.first, part.second);
+  }
+  Document read;
+  if (!readAsset(entry, &read, error) ||
+      !checkAssets(host->baseDirectory, &read.assets, error)) {
+    return false;
+  }
+  const HostAssetEntry& asset = read.assets[0];
+  const auto known = std::find_if(
+      document->assets.begin(), document->assets.end(),
+      [&](const HostAssetEntry& other) { return other.id == asset.id; });
+  if (known == document->assets.end()) {
+    document->assets.push_back(asset);
+    return true;
+  }
+  const bool moved = known->resolved != asset.resolved;
+  *known = asset;
+  if (!moved) return true;
+  const std::string reference = kAssetPrefix + asset.id;
+  for (HostNode& node : document->nodes) {
+    if (node.handle == 0) continue;
+    for (uint32_t slot = 0; slot < node.strings.size(); ++slot) {
+      if (!node.strings[slot] || *node.strings[slot] != reference) continue;
+      HostEditValue set;
+      set.edit = place;
+      set.index = slot;
+      set.text = node.strings[slot];
+      setValue(&node, std::move(set));
+    }
+  }
+  return true;
+}
+
+bool readEdit(AudHost* host, const Json& edit, size_t place,
+              Document* document, Error* error) {
+  const Json* op = member(edit, "op", Json::Kind::string);
+  if (op == nullptr) {
+    return error->fail(AUD_ERROR_INVALID_ARGUMENT, "an edit needs an op");
+  }
+  const std::string& name = op->string;
+  if (name == "create") return readCreateEdit(host, edit, document, error);
+  if (name == "remove") return readRemoveEdit(edit, document, error);
+  if (name == "connect") return readConnectEdit(edit, document, error);
+  if (name == "disconnect") return readDisconnectEdit(edit, document, error);
+  if (name == "connectEvents") {
+    return readConnectEventsEdit(edit, document, error);
+  }
+  if (name == "disconnectEvents") {
+    return readDisconnectEventsEdit(edit, document, error);
+  }
+  if (name == "param") return readParamEdit(edit, place, document, error);
+  if (name == "string") return readStringEdit(edit, place, document, error);
+  if (name == "asset") {
+    return readAssetEdit(host, edit, place, document, error);
+  }
+  return error->fail(AUD_ERROR_INVALID_ARGUMENT, "unknown edit " + name);
+}
+
+std::string atEdit(size_t place, const std::string& message) {
+  return "edit " + std::to_string(place) + ": " + message;
+}
+
+// Drops the assets whose last use the edits took away: a document that named
+// a file nobody plays would not load once the file is gone.
+void dropUnusedAssets(const Document& before, Document* document) {
+  const auto used = [](const Document& in, const std::string& id) {
+    const std::string reference = kAssetPrefix + id;
+    return std::any_of(
+        in.nodes.begin(), in.nodes.end(),
+        [&](const HostNode& node) { return namesAsset(node, reference); });
+  };
+  auto& assets = document->assets;
+  assets.erase(std::remove_if(assets.begin(), assets.end(),
+                              [&](const HostAssetEntry& asset) {
+                                return used(before, asset.id) &&
+                                       !used(*document, asset.id);
+                              }),
+               assets.end());
+}
+
+// Reads a list of edits into the copy of the document.
+bool readEdits(AudHost* host, const Json& root, Document* document,
+               Error* error) {
+  if (!root.isArray()) {
+    return error->fail(AUD_ERROR_INVALID_ARGUMENT, "the edits must be a list");
+  }
+  for (size_t i = 0; i < root.array.size(); ++i) {
+    if (!readEdit(host, root.array[i], i, document, error)) {
+      error->message = atEdit(i, error->message);
+      return false;
+    }
+  }
+  dropUnusedAssets(host->document, document);
+  return true;
+}
+
+// Whether the instance `handle` is part of the document.
+bool hasHandle(const Document& document, int32_t handle) {
+  return handle == AUD_GRAPH_NODE ||
+         std::any_of(
+             document.nodes.begin(), document.nodes.end(),
+             [&](const HostNode& node) { return node.handle == handle; });
+}
+
+// Whether a connection the graph has is gone although both its ends stay;
+// with an end that goes the graph drops it by itself.
+template <class Connection>
+bool isCut(const Document& before, const Document& after,
+           const Connection& link, const std::vector<Connection>& links) {
+  if (!hasHandle(after, handleOf(before, link.from)) ||
+      !hasHandle(after, handleOf(before, link.to))) {
+    return false;
+  }
+  return std::none_of(links.begin(), links.end(), [&](const Connection& other) {
+    return other.edit != LinkEdit::added && other.sameEnds(link);
+  });
+}
+
+template <class Connection>
+bool anyEdited(const std::vector<Connection>& before,
+               const std::vector<Connection>& after) {
+  return before.size() != after.size() ||
+         std::any_of(after.begin(), after.end(), [](const Connection& link) {
+           return link.edit != LinkEdit::none;
+         });
+}
+
+bool changesTopology(const Document& before, const Document& after) {
+  return before.nodes.size() != after.nodes.size() ||
+         std::any_of(after.nodes.begin(), after.nodes.end(),
+                     [](const HostNode& node) { return node.handle == 0; }) ||
+         anyEdited(before.audio, after.audio) ||
+         anyEdited(before.events, after.events);
+}
+
+// Takes the connections the edits cut out of the open transaction and adds
+// theirs.
+bool applyLinks(AudGraph* graph, const Document& before, const Document& after,
+                Error* error) {
+  for (const HostConnection& c : before.audio) {
+    if (!isCut(before, after, c, after.audio)) continue;
+    aud_graph_disconnect(graph, handleOf(before, c.from), c.fromBus,
+                         handleOf(before, c.to), c.toBus);
+  }
+  for (const HostEventConnection& c : before.events) {
+    if (!isCut(before, after, c, after.events)) continue;
+    aud_graph_disconnect_events(graph, handleOf(before, c.from), c.fromPort,
+                                handleOf(before, c.to), c.toPort);
+  }
+  Document edited;
+  for (const HostNode& node : after.nodes) {
+    HostNode end;
+    end.id = node.id;
+    end.handle = node.handle;
+    edited.nodes.push_back(std::move(end));
+  }
+  std::copy_if(after.audio.begin(), after.audio.end(),
+               std::back_inserter(edited.audio), [](const HostConnection& c) {
+                 return c.edit != LinkEdit::none;
+               });
+  std::copy_if(after.events.begin(), after.events.end(),
+               std::back_inserter(edited.events),
+               [](const HostEventConnection& c) {
+                 return c.edit != LinkEdit::none;
+               });
+  return connectAll(graph, edited, error);
+}
+
+// Brings the graph from the document of the host to the edited one in one
+// transaction; on a failure the graph is left as it was. Edits that change
+// values only need none.
+bool applyTopology(AudHost* host, Document* document, Error* error) {
+  AudGraph* graph = host->graph;
+  if (!changesTopology(host->document, *document)) return true;
+  if (aud_graph_begin(graph) != AUD_OK) {
+    return error->fail(AUD_ERROR_STATE, "a transaction is open on the graph");
+  }
+  std::vector<int32_t> created;
+  const auto undo = [&]() {
+    aud_graph_rollback(graph);
+    dropCreated(graph, created);
+    return false;
+  };
+  for (HostNode& node : document->nodes) {
+    if (node.handle != 0) continue;
+    const int32_t handle = createNode(graph, &node);
+    if (handle < 0) {
+      error->fail(handle, withCode("could not create node " + node.id, handle));
+      return undo();
+    }
+    created.push_back(handle);
+    if (!applyParts(graph, node.preset, document->assets, &node, error)) {
+      return undo();
+    }
+    node.preset = PresetParts();
+  }
+  for (const HostNode& previous : host->document.nodes) {
+    if (!hasHandle(*document, previous.handle)) {
+      aud_graph_remove_node(graph, previous.handle);
+    }
+  }
+  if (!applyLinks(graph, host->document, *document, error)) return undo();
+  const int32_t revision = aud_graph_commit(graph);
+  if (revision < 0) {
+    error->fail(revision, withCode("the edits do not compile", revision));
+    return undo();
+  }
+  host->revision = static_cast<uint32_t>(revision);
+  for (HostConnection& c : document->audio) c.edit = LinkEdit::none;
+  for (HostEventConnection& c : document->events) c.edit = LinkEdit::none;
+  return true;
+}
+
+// Gives the nodes that were there the values of the edits. A value that is
+// refused does not stop the others; the error lists them all and has the
+// code of the first.
+bool applyPending(AudHost* host, Error* error) {
+  Document& document = host->document;
+  for (HostNode& node : document.nodes) {
+    const std::vector<HostEditValue> pending = std::move(node.pending);
+    node.pending.clear();
+    for (const HostEditValue& value : pending) {
+      PresetParts parts;
+      Error refused;
+      if (value.text != nullptr) {
+        parts.strings.emplace_back(value.index, value.text);
+        applyParts(host->graph, parts, document.assets, &node, &refused);
+      } else {
+        const int32_t result =
+            aud_graph_set_param(host->graph, node.handle, value.index,
+                                value.value, value.rampFrames);
+        if (result == AUD_OK) {
+          node.params[value.index] = value.value;
+        } else {
+          refused.fail(result, withCode("node " + node.id + " refused param " +
+                                            node.descriptor
+                                                ->params[value.index]
+                                                .id,
+                                        result));
+        }
+      }
+      if (refused.code == AUD_OK) continue;
+      if (error->code == AUD_OK) error->code = refused.code;
+      if (!error->message.empty()) error->message += "; ";
+      error->message += atEdit(value.edit, refused.message);
+    }
+  }
+  return error->code == AUD_OK;
+}
+
+// ............................................................................
+// Writing the node types
+
+Json flagJson(uint32_t flags, uint32_t flag) {
+  return Json::ofBool((flags & flag) != 0);
+}
+
+Json textJson(const char* text) {
+  return Json::ofString(text == nullptr ? "" : text);
+}
+
+Json busesJson(const AudBusDescriptor* buses, uint32_t count) {
+  Json list = Json::ofArray();
+  for (uint32_t b = 0; b < count; ++b) {
+    const AudBusDescriptor& bus = buses[b];
+    Json entry = Json::ofObject();
+    entry.set("id", textJson(bus.id));
+    entry.set("name", textJson(bus.name));
+    entry.set("main", flagJson(bus.flags, AUD_BUS_MAIN));
+    entry.set("sidechain", flagJson(bus.flags, AUD_BUS_SIDECHAIN));
+    entry.set("optional", flagJson(bus.flags, AUD_BUS_OPTIONAL));
+    entry.set("minChannels", Json::ofNumber(bus.min_channels));
+    entry.set("maxChannels", Json::ofNumber(bus.max_channels));
+    entry.set("defaultChannels", Json::ofNumber(bus.default_channels));
+    list.push(std::move(entry));
+  }
+  return list;
+}
+
+Json portsJson(const AudEventPortDescriptor* ports, uint32_t count) {
+  Json list = Json::ofArray();
+  for (uint32_t p = 0; p < count; ++p) {
+    const AudEventPortDescriptor& port = ports[p];
+    Json entry = Json::ofObject();
+    entry.set("id", textJson(port.id));
+    entry.set("name", textJson(port.name));
+    entry.set("midi", flagJson(port.flags, AUD_EVENT_PORT_MIDI));
+    entry.set("control", flagJson(port.flags, AUD_EVENT_PORT_CONTROL));
+    list.push(std::move(entry));
+  }
+  return list;
+}
+
+Json paramsJson(const AudParamDescriptor* params, uint32_t count) {
+  Json list = Json::ofArray();
+  for (uint32_t i = 0; i < count; ++i) {
+    const AudParamDescriptor& param = params[i];
+    Json entry = Json::ofObject();
+    entry.set("id", textJson(param.id));
+    entry.set("name", textJson(param.name));
+    entry.set("unit", textJson(param.unit));
+    entry.set("min", Json::ofNumber(param.min_value));
+    entry.set("max", Json::ofNumber(param.max_value));
+    entry.set("default", Json::ofNumber(param.default_value));
+    entry.set("automatable", flagJson(param.flags, AUD_PARAM_AUTOMATABLE));
+    entry.set("ramped", flagJson(param.flags, AUD_PARAM_RAMPED));
+    entry.set("stepped", flagJson(param.flags, AUD_PARAM_STEPPED));
+    entry.set("logarithmic", flagJson(param.flags, AUD_PARAM_LOGARITHMIC));
+    entry.set("boolean", flagJson(param.flags, AUD_PARAM_BOOLEAN));
+    entry.set("hidden", flagJson(param.flags, AUD_PARAM_HIDDEN));
+    entry.set("steps", Json::ofNumber(param.steps));
+    list.push(std::move(entry));
+  }
+  return list;
+}
+
+Json capabilitiesJson(uint32_t capabilities) {
+  static constexpr struct {
+    uint32_t flag;
+    const char* name;
+  } kNames[] = {
+      {AUD_NODE_CAP_IN_PLACE, "inPlace"},
+      {AUD_NODE_CAP_VARIABLE_BLOCK, "variableBlock"},
+      {AUD_NODE_CAP_EVENTS, "events"},
+      {AUD_NODE_CAP_STRINGS, "strings"},
+      {AUD_NODE_CAP_STATE, "state"},
+      {AUD_NODE_CAP_LATENCY, "latency"},
+      {AUD_NODE_CAP_TAIL, "tail"},
+      {AUD_NODE_CAP_TRANSPORT, "transport"},
+      {AUD_NODE_CAP_EVENT_OUTPUT, "eventOutput"},
+      {AUD_NODE_CAP_RESET_ON_STOP, "resetOnStop"},
+      {AUD_NODE_CAP_RESET_ON_SEEK, "resetOnSeek"},
+      {AUD_NODE_CAP_MESSAGES, "messages"},
+      {AUD_NODE_CAP_PASSES_EVENTS, "passesEvents"},
+  };
+  Json list = Json::ofArray();
+  for (const auto& entry : kNames) {
+    if (capabilities & entry.flag) list.push(Json::ofString(entry.name));
+  }
+  return list;
+}
+
+// A node type in the form AudNodeDescriptor.fromJson of the core reads.
+Json nodeTypeJson(const AudNodeDescriptor& d) {
+  Json type = Json::ofObject();
+  type.set("typeId", textJson(d.type_id));
+  type.set("name", textJson(d.name));
+  type.set("vendor", textJson(d.vendor));
+  type.set("version", Json::ofNumber(d.version));
+  type.set("abiMajor", Json::ofNumber(d.abi_major));
+  type.set("abiMinor", Json::ofNumber(d.abi_minor));
+  type.set("capabilities", capabilitiesJson(d.capabilities));
+  type.set("stateVersion", Json::ofNumber(d.state_version));
+  type.set("inputBuses", busesJson(d.input_buses, d.num_input_buses));
+  type.set("outputBuses", busesJson(d.output_buses, d.num_output_buses));
+  type.set("eventInputs", portsJson(d.event_inputs, d.num_event_inputs));
+  type.set("eventOutputs", portsJson(d.event_outputs, d.num_event_outputs));
+  type.set("params", paramsJson(d.params, d.num_params));
+  Json keys = Json::ofArray();
+  for (uint32_t i = 0; i < d.num_string_keys; ++i) {
+    Json entry = Json::ofObject();
+    entry.set("key", Json::ofNumber(d.string_keys[i].key));
+    entry.set("id", textJson(d.string_keys[i].id));
+    entry.set("name", textJson(d.string_keys[i].name));
+    keys.push(std::move(entry));
+  }
+  type.set("stringKeys", std::move(keys));
+  return type;
 }
 
 // ............................................................................
@@ -1086,8 +1760,8 @@ bool presetJson(AudHost* host, const HostNode& node, Json* out, Error* error) {
   preset.set("params", std::move(params));
   Json strings = Json::ofObject();
   for (uint32_t i = 0; i < d->num_string_keys; ++i) {
-    if (!node.stringSet[i]) continue;
-    strings.set(d->string_keys[i].id, Json::ofString(node.strings[i]));
+    if (node.strings[i] == nullptr) continue;
+    strings.set(d->string_keys[i].id, Json::ofString(*node.strings[i]));
   }
   if (!strings.object.empty()) preset.set("strings", std::move(strings));
   if (d->capabilities & AUD_NODE_CAP_STATE) {
@@ -1228,6 +1902,10 @@ AUD_EXPORT AudHost* aud_host_create(AudGraph* graph,
   auto* host = new (std::nothrow) AudHost();
   if (host == nullptr) return nullptr;
   host->graph = graph;
+  // The empty document has the buses of the graph, so that edits can build
+  // one from nothing.
+  host->document.inputChannels = graphBuses(graph, true);
+  host->document.outputChannels = graphBuses(graph, false);
   if (options != nullptr && options->base_directory != nullptr) {
     host->baseDirectory = options->base_directory;
     while (host->baseDirectory.size() > 1 && host->baseDirectory.back() == '/') {
@@ -1345,6 +2023,48 @@ AUD_EXPORT int32_t aud_host_save(AudHost* host, char* buffer, size_t capacity,
   Error error;
   if (!documentJson(host, &root, &error)) return refuse(host, error);
   return writeOut(pretty(root), buffer, capacity, size);
+}
+
+AUD_EXPORT int32_t aud_host_edit(AudHost* host, const char* json,
+                                 size_t length, uint32_t* revision) {
+  if (revision != nullptr) *revision = 0;
+  if (host == nullptr) return AUD_ERROR_INVALID_ARGUMENT;
+  host->lastError.clear();
+  if (json == nullptr) {
+    return refuse(host, AUD_ERROR_INVALID_ARGUMENT, "no list of edits");
+  }
+  Json root;
+  std::string parseError;
+  if (!parseJson(json, length, &root, &parseError)) {
+    return refuse(host, AUD_ERROR_INVALID_ARGUMENT,
+                  "invalid JSON: " + parseError);
+  }
+  Document document = host->document;
+  Error error;
+  if (!readEdits(host, root, &document, &error) ||
+      !buildParams(&document, &error) ||
+      !applyTopology(host, &document, &error)) {
+    return refuse(host, error);
+  }
+  host->document = std::move(document);
+  if (revision != nullptr) *revision = host->revision;
+  if (!applyPending(host, &error)) return refuse(host, error);
+  return AUD_OK;
+}
+
+AUD_EXPORT int32_t aud_host_node_types(AudHost* host, char* buffer,
+                                       size_t capacity, size_t* size) {
+  if (host == nullptr) return AUD_ERROR_INVALID_ARGUMENT;
+  host->lastError.clear();
+  Json types = Json::ofArray();
+  const int32_t count = aud_graph_num_node_types(host->graph);
+  for (int32_t i = 0; i < count; ++i) {
+    const AudNodeDescriptor* d = aud_graph_node_type(host->graph, i);
+    if (d != nullptr) types.push(nodeTypeJson(*d));
+  }
+  std::string text;
+  writeJson(types, 0, &text);
+  return writeOut(text, buffer, capacity, size);
 }
 
 AUD_EXPORT int32_t aud_host_num_nodes(AudHost* host) {
@@ -1533,7 +2253,7 @@ AUD_EXPORT int32_t aud_host_set_asset_path(AudHost* host, const char* id,
   const std::string reference = std::string(kAssetPrefix) + id;
   for (HostNode& node : host->document.nodes) {
     for (uint32_t slot = 0; slot < node.strings.size(); ++slot) {
-      if (!node.stringSet[slot] || node.strings[slot] != reference) continue;
+      if (!node.strings[slot] || *node.strings[slot] != reference) continue;
       const int32_t result = aud_graph_set_string(
           host->graph, node.handle, node.descriptor->string_keys[slot].key,
           resolved.c_str());

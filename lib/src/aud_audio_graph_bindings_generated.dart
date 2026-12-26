@@ -876,6 +876,53 @@ external ffi.Pointer<AudHost> aud_host_create(
 @ffi.Native<ffi.Void Function(ffi.Pointer<AudHost>)>()
 external void aud_host_destroy(ffi.Pointer<AudHost> host);
 
+/// [control] Changes the loaded document and its graph while it plays: a JSON
+/// list of edits, applied as one transaction. A host that has loaded nothing
+/// starts from an empty document with the buses of the graph. Nodes are named
+/// by their document ids, "graph" is the graph itself. The edits:
+///
+/// {"op": "create", "node": {...}}      a node entry of the document schema
+/// {"op": "remove", "node": "osc"}      with its connections
+/// {"op": "connect", "from": "osc", "fromBus": 0, "to": "graph", "toBus": 0,
+/// "lowLatency": false}
+/// {"op": "disconnect", "from": ..., "fromBus": 0, "to": ..., "toBus": 0}
+/// {"op": "connectEvents", "from": "graph", "fromPort": 0, "to": "osc",
+/// "toPort": 0}
+/// {"op": "disconnectEvents", ...}
+/// {"op": "param", "node": "osc", "param": "frequency", "value": 440,
+/// "rampFrames": 0}
+/// {"op": "string", "node": "sampler", "key": "sfz_file",
+/// "value": "asset:piano"}
+/// {"op": "asset", "id": "piano", "path": "piano.sfz"}
+///
+/// All edits are checked first, in their order: an edit may use what one
+/// before it made, and a node may be removed and created again under its id.
+/// Then the new nodes are created with their presets and what the edits set
+/// on them, and the topology is committed. An error up to there leaves the
+/// graph and the document as they were, and `revision` is 0. Then the nodes
+/// that were there take their strings and parameters; what a node or a full
+/// queue refuses is left out, the rest is applied, the call returns the code of
+/// the first refusal and aud_host_last_error names each by the place of its
+/// edit. `revision` (NULL to ignore it) is not 0 then: the edits are in.
+///
+/// It is the revision to wait for in aud_graph_revision; edits that set values
+/// only commit nothing and return the last one. An asset whose last use the
+/// edits take away leaves the document.
+@ffi.Native<
+  ffi.Int32 Function(
+    ffi.Pointer<AudHost>,
+    ffi.Pointer<ffi.Char>,
+    ffi.Size,
+    ffi.Pointer<ffi.Uint32>,
+  )
+>()
+external int aud_host_edit(
+  ffi.Pointer<AudHost> host,
+  ffi.Pointer<ffi.Char> json,
+  int length,
+  ffi.Pointer<ffi.Uint32> revision,
+);
+
 /// [control] The current value of a parameter by its stable id.
 @ffi.Native<
   ffi.Int32 Function(ffi.Pointer<AudHost>, ffi.Uint32, ffi.Pointer<ffi.Float>)
@@ -969,6 +1016,24 @@ external int aud_host_node_preset(
   ffi.Pointer<ffi.Size> size,
 );
 
+/// [control] Writes the types registered with the graph as a JSON list, each in
+/// the form AudNodeDescriptor.fromJson of the core's Dart side reads: what an
+/// editor in another process needs to check its edits.
+@ffi.Native<
+  ffi.Int32 Function(
+    ffi.Pointer<AudHost>,
+    ffi.Pointer<ffi.Char>,
+    ffi.Size,
+    ffi.Pointer<ffi.Size>,
+  )
+>()
+external int aud_host_node_types(
+  ffi.Pointer<AudHost> host,
+  ffi.Pointer<ffi.Char> buffer,
+  int capacity,
+  ffi.Pointer<ffi.Size> size,
+);
+
 /// [control] The assets of the loaded document.
 @ffi.Native<ffi.Int32 Function(ffi.Pointer<AudHost>)>()
 external int aud_host_num_assets(ffi.Pointer<AudHost> host);
@@ -1021,9 +1086,9 @@ external int aud_host_render(
 /// parameters, the string settings, the state blobs of the nodes and the
 /// asset table - as JSON text into `buffer` and its length into `size`;
 /// AUD_ERROR_BUFFER_TOO_SMALL with the needed length when `capacity` is
-/// smaller than the length plus the terminator. The connections are those
-/// of the loaded document; edits made on the graph directly are not part
-/// of it.
+/// smaller than the length plus the terminator. The nodes and connections
+/// are those of the loaded document with the edits of aud_host_edit; edits
+/// made on the graph directly are not part of it.
 @ffi.Native<
   ffi.Int32 Function(
     ffi.Pointer<AudHost>,
@@ -2000,7 +2065,7 @@ final class AudGraphTransportState extends ffi.Struct {
 final class AudHost extends ffi.Opaque {}
 
 /// One asset of the loaded document. The strings stay valid until the next
-/// load or aud_host_set_asset_path.
+/// load, edit or aud_host_set_asset_path.
 final class AudHostAsset extends ffi.Struct {
   @ffi.Uint32()
   external int struct_size;
@@ -2082,7 +2147,7 @@ final class AudHostOptions extends ffi.Struct {
 }
 
 /// One parameter of the loaded document. The strings stay valid until the
-/// next load.
+/// next load or edit.
 final class AudHostParam extends ffi.Struct {
   @ffi.Uint32()
   external int struct_size;

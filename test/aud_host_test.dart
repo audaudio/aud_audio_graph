@@ -113,6 +113,71 @@ void main() {
       expect(peak, greaterThan(0.01));
     });
 
+    test('edits the document while it plays', () {
+      host.loadDocument(chain());
+      graph.start();
+      final added = host.edit([
+        {
+          'op': 'create',
+          'node': const AudGraphDocumentNode(
+            id: 'second',
+            typeId: 'aud.graph.oscillator',
+            outputChannels: [2],
+          ).toJson(),
+        },
+        {'op': 'connect', 'from': 'second', 'to': 'mixer', 'toBus': 1},
+        {'op': 'param', 'node': 'osc', 'param': 'frequency', 'value': 330},
+      ]);
+      expect(added.revision, greaterThan(0));
+      expect(added.refused, isNull);
+      expect(host.nodeIds, ['osc', 'filter', 'gain', 'mixer', 'second']);
+      expect(host.getParam(AudHost.paramIdOf('osc', 'frequency')), 330);
+      final removed = host.edit([
+        {'op': 'remove', 'node': 'second'},
+      ]);
+      expect(removed.revision, greaterThan(added.revision));
+      expect(host.saveDocument().nodes, hasLength(4));
+      // Nothing of a list with an edit that does not fit.
+      final saved = host.save();
+      expect(
+        () => host.edit([
+          {'op': 'remove', 'node': 'osc'},
+          {'op': 'remove', 'node': 'nothing'},
+        ]),
+        throwsA(
+          isA<AudGraphException>()
+              .having((e) => e.code, 'code', AUD_ERROR_NOT_FOUND)
+              .having(
+                (e) => e.message,
+                'message',
+                contains('edit 1: unknown node nothing'),
+              ),
+        ),
+      );
+      expect(host.save(), saved);
+    });
+
+    test('reports the values of an edit a full queue refuses', () {
+      host.loadDocument(chain());
+      graph.start();
+      Map<String, Object?> gain(double value) => {
+        'op': 'param',
+        'node': 'gain',
+        'param': 'gain',
+        'value': value,
+      };
+      final result = host.edit([
+        for (var i = 0; i < 20000; i++) gain(i.isEven ? 0.5 : 0.25),
+      ]);
+      expect(result.revision, greaterThan(0));
+      expect(result.refused!.code, AUD_ERROR_QUEUE_FULL);
+      expect(result.refused!.message, contains('refused param gain'));
+    });
+
+    test('lists the node types as the graph does', () {
+      expect(host.nodeTypes, graph.nodeTypes);
+    });
+
     test('works without a base directory', () {
       final bare = AudHost(graph);
       addTearDown(bare.dispose);
