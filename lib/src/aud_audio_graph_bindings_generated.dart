@@ -1192,6 +1192,8 @@ const String AUD_GRAPH_MIXER_TYPE_ID = 'aud.graph.mixer';
 
 const int AUD_GRAPH_NODE = 0;
 
+const String AUD_GRAPH_NOTE_MAP_TYPE_ID = 'aud.graph.note_map';
+
 const String AUD_GRAPH_OSCILLATOR_TYPE_ID = 'aud.graph.oscillator';
 
 const String AUD_GRAPH_PAN_TYPE_ID = 'aud.graph.pan';
@@ -1229,6 +1231,18 @@ const int AUD_HOST_MAX_NAME = 128;
 const int AUD_MIXER_NUM_INPUTS = 8;
 
 const int AUD_MIXER_PARAM_MASTER = 8;
+
+const int AUD_NOTE_MAP_NUM_PARAMS = 5;
+
+const int AUD_NOTE_MAP_PARAM_CHANNELS = 0;
+
+const int AUD_NOTE_MAP_PARAM_CHANNEL_OUT = 4;
+
+const int AUD_NOTE_MAP_PARAM_HIGH_KEY = 2;
+
+const int AUD_NOTE_MAP_PARAM_LOW_KEY = 1;
+
+const int AUD_NOTE_MAP_PARAM_SHIFT = 3;
 
 const int AUD_NOTIFY_DIAGNOSTIC = 4;
 

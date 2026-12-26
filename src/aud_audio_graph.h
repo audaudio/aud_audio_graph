@@ -50,6 +50,7 @@ typedef struct AudGraph AudGraph;
 #define AUD_GRAPH_FILTER_TYPE_ID "aud.graph.filter"
 #define AUD_GRAPH_CHANNEL_SPLIT_TYPE_ID "aud.graph.channel_split"
 #define AUD_GRAPH_PAN_TYPE_ID "aud.graph.pan"
+#define AUD_GRAPH_NOTE_MAP_TYPE_ID "aud.graph.note_map"
 
 // The handle of the graph itself.
 #define AUD_GRAPH_NODE 0
@@ -121,6 +122,15 @@ enum {
   // a value below 1/60 counts as 1/60.
   AUD_TAP_PARAM_INTERVAL = 2,
   AUD_PAN_PARAM_PAN = 0,  // -1 left, 0 middle, 1 right
+  // The note map: the channels it takes as a mask, bit n for MIDI channel
+  // n + 1, the range of keys that pass, the semitones they are shifted by, and
+  // the MIDI channel they leave on, 0 for the one they came on.
+  AUD_NOTE_MAP_PARAM_CHANNELS = 0,     // 0 to 65535
+  AUD_NOTE_MAP_PARAM_LOW_KEY = 1,      // 0 to 127
+  AUD_NOTE_MAP_PARAM_HIGH_KEY = 2,     // 0 to 127
+  AUD_NOTE_MAP_PARAM_SHIFT = 3,        // -48 to 48
+  AUD_NOTE_MAP_PARAM_CHANNEL_OUT = 4,  // 0 to 16
+  AUD_NOTE_MAP_NUM_PARAMS = 5,
 };
 
 // How a graph is created. Zero means the default.

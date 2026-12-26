@@ -2,12 +2,16 @@
 
 ## Unreleased
 
+### Added
+
+- Add a node that filters and shifts notes
+
+aud.graph.note_map takes chosen channels and keys, shifts them and can put them on one channel
+A held note ends where it began, whatever the parameters do
+
 ### Changed
 
 - Edit the document of the headless host while it plays
-
-A list of edits is one transaction, refused as a whole when one does not fit
-List the node types of a graph as JSON
 
 ## 1.2.1 - 2026-12-26
 
