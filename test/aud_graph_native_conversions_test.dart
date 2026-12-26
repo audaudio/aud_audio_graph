@@ -477,6 +477,24 @@ void main() {
       });
     });
 
+    test('an int states its width with AudOscInt64', () {
+      using((arena) {
+        final message = AudOscMessage('/x', [
+          const AudOscInt64(5),
+          5,
+          const AudOscInt64(-1),
+        ]);
+        final args = message.writeNative(arena).ref.args;
+        expect(
+          [for (var i = 0; i < 3; i++) args[i].type],
+          [AUD_ARG_INT64, AUD_ARG_INT32, AUD_ARG_INT64],
+        );
+        expect(args[0].value.h, 5);
+        expect(args[1].value.i, 5);
+        expect(args[2].value.h, -1);
+      });
+    });
+
     test('a timetag is no argument of a node message', () {
       using((arena) {
         expect(

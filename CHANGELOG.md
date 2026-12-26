@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.2.1 - 2026-12-26
+
+### Changed
+
+- Send an AudOscInt64 to a node as 64 bits
+- Tell how to send 64-bit integers to a node
+
 ## 1.2.0 - 2026-12-25
 
 ### Added

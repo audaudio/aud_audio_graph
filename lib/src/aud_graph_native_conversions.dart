@@ -315,7 +315,8 @@ extension AudNativeGraphMessageToDart on bindings.AudGraphMessage {
 /// Writes an [AudOscMessage] as the `AudMessage` of the ABI (ticket 25).
 extension AudOscMessageToNative on AudOscMessage {
   /// The message in native memory of [allocator]: an int that fits 32 bits
-  /// becomes `i`, a larger one `h`, a double `f`, a text `s`, bytes `b`.
+  /// becomes `i`, a larger one and every [AudOscInt64] `h`, a double `f`, a
+  /// text `s`, bytes `b`.
   Pointer<core.AudMessage> writeNative(Allocator allocator) {
     final count = arguments.length;
     final args = allocator<core.AudMessageArg>(count == 0 ? 1 : count);
@@ -327,6 +328,9 @@ extension AudOscMessageToNative on AudOscMessage {
           arg.type = AUD_ARG_INT32;
           arg.value.i = value;
         case final int value:
+          arg.type = AUD_ARG_INT64;
+          arg.value.h = value;
+        case AudOscInt64(:final value):
           arg.type = AUD_ARG_INT64;
           arg.value.h = value;
         case final double value:

@@ -37,11 +37,11 @@ packages:
     dependency: "direct main"
     description:
       path: "."
-      resolved-ref: "8e53220c5f68e2e5d5b016da0f5e8c2ba51dddb9"
+      resolved-ref: d492b538659a9f2a662f6515fdd71f2c78388e8e
       tag-pattern: "{{version}}"
       url: "git@github.com:audaudio/aud_audio_core.git"
     source: git
-    version: "1.0.1"
+    version: "1.1.0"
   aud_midi_standard:
     dependency: "direct dev"
     description:
