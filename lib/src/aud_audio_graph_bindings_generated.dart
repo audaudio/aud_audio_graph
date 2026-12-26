@@ -872,6 +872,24 @@ external ffi.Pointer<AudHost> aud_host_create(
   ffi.Pointer<AudHostOptions> options,
 );
 
+/// [control] Writes the document like aud_host_save, but compact and without the
+/// state blobs: no node is parked for it, so it can be read while the graph
+/// sounds. It shows what the graph is; only aud_host_save restores it.
+@ffi.Native<
+  ffi.Int32 Function(
+    ffi.Pointer<AudHost>,
+    ffi.Pointer<ffi.Char>,
+    ffi.Size,
+    ffi.Pointer<ffi.Size>,
+  )
+>()
+external int aud_host_describe(
+  ffi.Pointer<AudHost> host,
+  ffi.Pointer<ffi.Char> buffer,
+  int capacity,
+  ffi.Pointer<ffi.Size> size,
+);
+
 /// [control] Destroys the host; the graph and its nodes stay.
 @ffi.Native<ffi.Void Function(ffi.Pointer<AudHost>)>()
 external void aud_host_destroy(ffi.Pointer<AudHost> host);
@@ -890,7 +908,7 @@ external void aud_host_destroy(ffi.Pointer<AudHost> host);
 /// "toPort": 0}
 /// {"op": "disconnectEvents", ...}
 /// {"op": "param", "node": "osc", "param": "frequency", "value": 440,
-/// "rampFrames": 0}
+/// "rampFrames": 0, "at": 48000}     at a sample position; at once without
 /// {"op": "string", "node": "sampler", "key": "sfz_file",
 /// "value": "asset:piano"}
 /// {"op": "asset", "id": "piano", "path": "piano.sfz"}
@@ -900,10 +918,11 @@ external void aud_host_destroy(ffi.Pointer<AudHost> host);
 /// Then the new nodes are created with their presets and what the edits set
 /// on them, and the topology is committed. An error up to there leaves the
 /// graph and the document as they were, and `revision` is 0. Then the nodes
-/// that were there take their strings and parameters; what a node or a full
-/// queue refuses is left out, the rest is applied, the call returns the code of
-/// the first refusal and aud_host_last_error names each by the place of its
-/// edit. `revision` (NULL to ignore it) is not 0 then: the edits are in.
+/// that were there take their strings and parameters, and every node those with
+/// a time; what a node or a full queue refuses is left out, the rest is applied,
+/// the call returns the code of the first refusal, aud_host_last_error names each
+/// by the place of its edit and aud_host_refused_edits lists the places.
+/// `revision` (NULL to ignore it) is not 0 then: the edits are in.
 ///
 /// It is the revision to wait for in aud_graph_revision; edits that set values
 /// only commit nothing and return the last one. An asset whose last use the
@@ -1072,6 +1091,18 @@ external int aud_host_param_id(
 /// AUD_ERROR_NOT_FOUND.
 @ffi.Native<ffi.Int32 Function(ffi.Pointer<AudHost>, ffi.Uint32)>()
 external int aud_host_param_index(ffi.Pointer<AudHost> host, int id);
+
+/// [control] The places of the edits of the last aud_host_edit whose values a
+/// node or a full queue refused although the rest is applied; returns their
+/// number and writes at most `capacity` of them.
+@ffi.Native<
+  ffi.Int32 Function(ffi.Pointer<AudHost>, ffi.Pointer<ffi.Uint32>, ffi.Uint32)
+>()
+external int aud_host_refused_edits(
+  ffi.Pointer<AudHost> host,
+  ffi.Pointer<ffi.Uint32> edits,
+  int capacity,
+);
 
 /// [realtime] Renders one block: aud_graph_render_host on the host's graph.
 @ffi.Native<
@@ -2151,13 +2182,21 @@ final class AudHostOptions extends ffi.Struct {
   /// the working directory.
   external ffi.Pointer<ffi.Char> base_directory;
 
+  /// Edits that would make the document longer than about this many bytes are
+  /// refused with AUD_ERROR_CAPACITY, the states of the nodes not counted; 0
+  /// sets no limit. A document that is loaded is not measured.
+  @ffi.Uint64()
+  external int max_document_bytes;
+
   static ffi.Pointer<AudHostOptions> $allocate(
     ffi.Allocator $allocator, {
     required int struct_size,
     required ffi.Pointer<ffi.Char> base_directory,
+    required int max_document_bytes,
   }) => $allocator<AudHostOptions>()
     ..ref.struct_size = struct_size
-    ..ref.base_directory = base_directory;
+    ..ref.base_directory = base_directory
+    ..ref.max_document_bytes = max_document_bytes;
 }
 
 /// One parameter of the loaded document. The strings stay valid until the

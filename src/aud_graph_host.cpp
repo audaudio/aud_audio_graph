@@ -130,6 +130,8 @@ struct HostEditValue {
   HostText text;       // the raw value of a string; NULL for a parameter
   float value = 0;
   uint32_t rampFrames = 0;
+  bool timed = false;  // at the sample position `at`, not at once
+  int64_t at = 0;
 };
 
 struct HostNode {
@@ -182,6 +184,8 @@ struct AudHost {
   std::string lastError;
   aud::Document document;
   uint32_t revision = 0;  // of the last transaction of the host
+  uint64_t maxDocumentBytes = 0;  // 0: no limit
+  std::vector<uint32_t> refusedEdits;  // of the last list of edits
 };
 
 namespace aud {
@@ -1226,10 +1230,10 @@ bool readRemoveEdit(const Json& edit, Document* document, Error* error) {
 }
 
 // Sets a value on a node: a new one takes it with its preset, one that is
-// there after the commit. Of several strings for one key only the last
+// there after the commit, as does one with a time. Of several strings for one key only the last
 // reaches the node, which may load what it names.
 void setValue(HostNode* node, HostEditValue value) {
-  if (node->handle != 0) {
+  if (node->handle != 0 || value.timed) {
     auto& pending = node->pending;
     if (value.text != nullptr) {
       pending.erase(std::remove_if(pending.begin(), pending.end(),
@@ -1264,8 +1268,8 @@ void setValue(HostNode* node, HostEditValue value) {
 
 bool readParamEdit(const Json& edit, size_t place, Document* document,
                    Error* error) {
-  if (!knownKeys(edit, {"op", "node", "param", "value", "rampFrames"}, "param",
-                 error)) {
+  if (!knownKeys(edit, {"op", "node", "param", "value", "rampFrames", "at"},
+                 "param", error)) {
     return false;
   }
   HostNode* node = editedNode(edit, document, error);
@@ -1273,11 +1277,14 @@ bool readParamEdit(const Json& edit, size_t place, Document* document,
   const Json* param = member(edit, "param", Json::Kind::string);
   const Json* value = member(edit, "value", Json::Kind::number);
   const Json* ramp = edit.find("rampFrames");
+  const Json* at = edit.find("at");
   if (param == nullptr || value == nullptr ||
       (ramp != nullptr && (!ramp->isInteger() || ramp->integer() < 0 ||
-                           ramp->integer() > UINT32_MAX))) {
-    return error->fail(AUD_ERROR_INVALID_ARGUMENT,
-                       "param needs a param, a value and whole rampFrames");
+                           ramp->integer() > UINT32_MAX)) ||
+      (at != nullptr && !at->isInteger())) {
+    return error->fail(
+        AUD_ERROR_INVALID_ARGUMENT,
+        "param needs a param, a value, whole rampFrames and a whole at");
   }
   // The checks of a preset, for this one value.
   Json preset = Json::ofObject();
@@ -1294,6 +1301,10 @@ bool readParamEdit(const Json& edit, size_t place, Document* document,
   set.index = parts.params[0].first;
   set.value = parts.params[0].second;
   if (ramp != nullptr) set.rampFrames = static_cast<uint32_t>(ramp->integer());
+  if (at != nullptr) {
+    set.timed = true;
+    set.at = at->integer();
+  }
   setValue(node, std::move(set));
   return true;
 }
@@ -1429,6 +1440,62 @@ void dropUnusedAssets(const Document& before, Document* document) {
                assets.end());
 }
 
+// About how long a text is in a document.
+uint64_t writtenBytes(const std::string& text) {
+  uint64_t bytes = text.size() + 8;
+  for (const char c : text) {
+    if (c == '"' || c == '\\' || c == '\n' || c == '\r' || c == '\t') {
+      bytes += 1;
+    } else if (static_cast<unsigned char>(c) < 0x20) {
+      bytes += 5;
+    }
+  }
+  return bytes;
+}
+
+// About how long the document is once it is written, without the state blobs:
+// what grows without a bound are the texts, the rest is counted generously.
+uint64_t writtenBytes(const Document& document) {
+  constexpr uint64_t kNodeBytes = 512;
+  constexpr uint64_t kParamBytes = 64;
+  constexpr uint64_t kLinkBytes = 192;
+  uint64_t bytes = kNodeBytes +
+                   (document.audio.size() + document.events.size()) * kLinkBytes;
+  for (const HostAssetEntry& asset : document.assets) {
+    bytes += kLinkBytes + writtenBytes(asset.path);
+  }
+  for (const HostNode& node : document.nodes) {
+    bytes += kNodeBytes + node.params.size() * kParamBytes;
+    std::vector<HostText> strings = node.strings;
+    for (const auto& string : node.preset.strings) {
+      strings[string.first] = string.second;
+    }
+    for (const HostEditValue& value : node.pending) {
+      if (value.text != nullptr) strings[value.index] = value.text;
+    }
+    for (const HostText& text : strings) {
+      if (text != nullptr) bytes += writtenBytes(*text);
+    }
+  }
+  return bytes;
+}
+
+// Refuses a document that edits made too long. Only edits that can lengthen it
+// look, so that a parameter that moves does not count megabytes of text.
+bool checkLength(const AudHost* host, const Json& edits,
+                 const Document& document, Error* error) {
+  if (host->maxDocumentBytes == 0) return true;
+  const bool grows = std::any_of(
+      edits.array.begin(), edits.array.end(), [](const Json& edit) {
+        const std::string& op = edit.find("op")->string;
+        return op != "param" && op != "remove";
+      });
+  if (!grows || writtenBytes(document) <= host->maxDocumentBytes) return true;
+  return error->fail(AUD_ERROR_CAPACITY,
+                     "the document would be longer than " +
+                         std::to_string(host->maxDocumentBytes) + " bytes");
+}
+
 // Reads a list of edits into the copy of the document.
 bool readEdits(AudHost* host, const Json& root, Document* document,
                Error* error) {
@@ -1442,7 +1509,7 @@ bool readEdits(AudHost* host, const Json& root, Document* document,
     }
   }
   dropUnusedAssets(host->document, document);
-  return true;
+  return checkLength(host, root, *document, error);
 }
 
 // Whether the instance `handle` is part of the document.
@@ -1562,6 +1629,21 @@ bool applyTopology(AudHost* host, Document* document, Error* error) {
   return true;
 }
 
+// Sets a parameter at once or, as an event, at its time.
+int32_t sendParam(AudGraph* graph, int32_t node, const HostEditValue& value) {
+  if (!value.timed) {
+    return aud_graph_set_param(graph, node, value.index, value.value,
+                               value.rampFrames);
+  }
+  const AudEvent event =
+      aud_event_param(value.index, value.value, value.rampFrames, 0);
+  AudTimestamp at{};
+  at.struct_size = sizeof(AudTimestamp);
+  at.domain = AUD_TIME_SAMPLE;
+  at.value = value.at;
+  return aud_graph_send_event(graph, node, &event, &at, 0);
+}
+
 // Gives the nodes that were there the values of the edits. A value that is
 // refused does not stop the others; the error lists them all and has the
 // code of the first.
@@ -1577,9 +1659,7 @@ bool applyPending(AudHost* host, Error* error) {
         parts.strings.emplace_back(value.index, value.text);
         applyParts(host->graph, parts, document.assets, &node, &refused);
       } else {
-        const int32_t result =
-            aud_graph_set_param(host->graph, node.handle, value.index,
-                                value.value, value.rampFrames);
+        const int32_t result = sendParam(host->graph, node.handle, value);
         if (result == AUD_OK) {
           node.params[value.index] = value.value;
         } else {
@@ -1591,6 +1671,7 @@ bool applyPending(AudHost* host, Error* error) {
         }
       }
       if (refused.code == AUD_OK) continue;
+      host->refusedEdits.push_back(static_cast<uint32_t>(value.edit));
       if (error->code == AUD_OK) error->code = refused.code;
       if (!error->message.empty()) error->message += "; ";
       error->message += atEdit(value.edit, refused.message);
@@ -1747,7 +1828,8 @@ bool saveNodeState(AudGraph* graph, const HostNode& node,
   return true;
 }
 
-bool presetJson(AudHost* host, const HostNode& node, Json* out, Error* error) {
+bool presetJson(AudHost* host, const HostNode& node, bool withState, Json* out,
+                Error* error) {
   const AudNodeDescriptor* d = node.descriptor;
   Json preset = Json::ofObject();
   preset.set("schema", Json::ofNumber(kPresetSchema));
@@ -1764,7 +1846,7 @@ bool presetJson(AudHost* host, const HostNode& node, Json* out, Error* error) {
     strings.set(d->string_keys[i].id, Json::ofString(*node.strings[i]));
   }
   if (!strings.object.empty()) preset.set("strings", std::move(strings));
-  if (d->capabilities & AUD_NODE_CAP_STATE) {
+  if (withState && (d->capabilities & AUD_NODE_CAP_STATE)) {
     std::vector<uint8_t> blob;
     if (!saveNodeState(host->graph, node, &blob, error)) return false;
     preset.set("state", Json::ofString(base64Encode(blob.data(), blob.size())));
@@ -1818,7 +1900,7 @@ Json transportJson(AudGraph* graph) {
   return transport;
 }
 
-bool documentJson(AudHost* host, Json* out, Error* error) {
+bool documentJson(AudHost* host, bool withState, Json* out, Error* error) {
   const Document& document = host->document;
   Json root = Json::ofObject();
   root.set("schema", Json::ofNumber(kDocumentSchema));
@@ -1846,7 +1928,7 @@ bool documentJson(AudHost* host, Json* out, Error* error) {
       entry.set("delayFrames", Json::ofNumber(node.delayFrames));
     }
     Json preset;
-    if (!presetJson(host, node, &preset, error)) return false;
+    if (!presetJson(host, node, withState, &preset, error)) return false;
     entry.set("preset", std::move(preset));
     nodes.push(std::move(entry));
   }
@@ -1906,6 +1988,7 @@ AUD_EXPORT AudHost* aud_host_create(AudGraph* graph,
   // one from nothing.
   host->document.inputChannels = graphBuses(graph, true);
   host->document.outputChannels = graphBuses(graph, false);
+  if (options != nullptr) host->maxDocumentBytes = options->max_document_bytes;
   if (options != nullptr && options->base_directory != nullptr) {
     host->baseDirectory = options->base_directory;
     while (host->baseDirectory.size() > 1 && host->baseDirectory.back() == '/') {
@@ -2021,8 +2104,20 @@ AUD_EXPORT int32_t aud_host_save(AudHost* host, char* buffer, size_t capacity,
   host->lastError.clear();
   Json root;
   Error error;
-  if (!documentJson(host, &root, &error)) return refuse(host, error);
+  if (!documentJson(host, true, &root, &error)) return refuse(host, error);
   return writeOut(pretty(root), buffer, capacity, size);
+}
+
+AUD_EXPORT int32_t aud_host_describe(AudHost* host, char* buffer,
+                                     size_t capacity, size_t* size) {
+  if (host == nullptr) return AUD_ERROR_INVALID_ARGUMENT;
+  host->lastError.clear();
+  Json root;
+  Error error;
+  if (!documentJson(host, false, &root, &error)) return refuse(host, error);
+  std::string text;
+  writeJson(root, 0, &text);
+  return writeOut(text, buffer, capacity, size);
 }
 
 AUD_EXPORT int32_t aud_host_edit(AudHost* host, const char* json,
@@ -2030,6 +2125,7 @@ AUD_EXPORT int32_t aud_host_edit(AudHost* host, const char* json,
   if (revision != nullptr) *revision = 0;
   if (host == nullptr) return AUD_ERROR_INVALID_ARGUMENT;
   host->lastError.clear();
+  host->refusedEdits.clear();
   if (json == nullptr) {
     return refuse(host, AUD_ERROR_INVALID_ARGUMENT, "no list of edits");
   }
@@ -2050,6 +2146,17 @@ AUD_EXPORT int32_t aud_host_edit(AudHost* host, const char* json,
   if (revision != nullptr) *revision = host->revision;
   if (!applyPending(host, &error)) return refuse(host, error);
   return AUD_OK;
+}
+
+AUD_EXPORT int32_t aud_host_refused_edits(AudHost* host, uint32_t* edits,
+                                          uint32_t capacity) {
+  if (host == nullptr || (edits == nullptr && capacity > 0)) {
+    return AUD_ERROR_INVALID_ARGUMENT;
+  }
+  const auto& refused = host->refusedEdits;
+  std::copy_n(refused.begin(), std::min<size_t>(capacity, refused.size()),
+              edits);
+  return static_cast<int32_t>(refused.size());
 }
 
 AUD_EXPORT int32_t aud_host_node_types(AudHost* host, char* buffer,
@@ -2132,7 +2239,9 @@ AUD_EXPORT int32_t aud_host_node_preset(AudHost* host, const char* node_id,
   }
   Json preset;
   Error error;
-  if (!presetJson(host, *node, &preset, &error)) return refuse(host, error);
+  if (!presetJson(host, *node, true, &preset, &error)) {
+    return refuse(host, error);
+  }
   return writeOut(pretty(preset), buffer, capacity, size);
 }
 

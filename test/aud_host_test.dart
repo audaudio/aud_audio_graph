@@ -172,6 +172,37 @@ void main() {
       expect(result.revision, greaterThan(0));
       expect(result.refused!.code, AUD_ERROR_QUEUE_FULL);
       expect(result.refused!.message, contains('refused param gain'));
+      expect(result.refusedEdits.last, 19999);
+    });
+
+    test('describes the document without the states', () {
+      host.loadDocument(chain());
+      final described = host.describe();
+      expect(described.nodes.map((node) => node.id), host.nodeIds);
+      expect(described.nodes[2].preset!.state, isNull);
+      expect(host.saveDocument().nodes[2].preset!.state, isNotNull);
+      expect(described.connections, host.saveDocument().connections);
+    });
+
+    test('refuses edits beyond the longest document', () {
+      final small = AudHost(graph, maxDocumentBytes: 1000);
+      addTearDown(small.dispose);
+      expect(small.maxDocumentBytes, 1000);
+      Map<String, Object?> create(String id) => {
+        'op': 'create',
+        'node': {'id': id, 'type': 'aud.core.gain'},
+      };
+      expect(small.edit([]).refusedEdits, isEmpty);
+      expect(
+        () => small.edit([for (var i = 0; i < 9; i++) create('n$i')]),
+        throwsA(
+          isA<AudGraphException>().having(
+            (error) => error.code,
+            'code',
+            AUD_ERROR_CAPACITY,
+          ),
+        ),
+      );
     });
 
     test('lists the node types as the graph does', () {

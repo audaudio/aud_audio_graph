@@ -5,9 +5,10 @@
 ### Added
 
 - Add a node that filters and shifts notes
+- Add a remote graph with the API of a local one
 
-aud.graph.note_map takes chosen channels and keys, shifts them and can put them on one channel
-A held note ends where it began, whatever the parameters do
+AudGraphClient is what an app builds sound with, AudGraph and AudRemoteGraph implement it
+The headless host describes its document, times parameters and limits the length
 
 ### Changed
 

@@ -54,8 +54,8 @@ struct Host {
   AudHost* host;
   uint32_t revision = 0;
 
-  explicit Host(Fixture& f, const char* base = nullptr) {
-    AudHostOptions options{sizeof(AudHostOptions), base};
+  explicit Host(Fixture& f, const char* base = nullptr, uint64_t limit = 0) {
+    AudHostOptions options{sizeof(AudHostOptions), base, limit};
     host = aud_host_create(f.graph, &options);
   }
   ~Host() { aud_host_destroy(host); }
@@ -69,6 +69,12 @@ struct Host {
   std::string error() const { return aud_host_last_error(host); }
   bool complains(const char* part) const {
     return error().find(part) != std::string::npos;
+  }
+  std::vector<uint32_t> refused() {
+    std::vector<uint32_t> places(16);
+    const int32_t count = aud_host_refused_edits(host, places.data(), 16);
+    places.resize(count < 0 ? 0 : count);
+    return places;
   }
   std::string save() {
     size_t size = 0;
@@ -440,11 +446,108 @@ AUD_TEST(host_edit_applies_the_rest_when_a_queue_is_full) {
   AUD_CHECK(h.revision > before);
   AUD_CHECK(h.complains("edit 2: node two refused param a"));
   AUD_CHECK(h.complains("edit 4: node two refused param b"));
+  AUD_CHECK(h.refused() == std::vector<uint32_t>({2, 4}));
+  AUD_CHECK(aud_host_refused_edits(h.host, nullptr, 0) == 2);
+  AUD_CHECK(aud_host_refused_edits(h.host, nullptr, 1) ==
+            AUD_ERROR_INVALID_ARGUMENT);
+  AUD_CHECK(aud_host_refused_edits(nullptr, nullptr, 0) ==
+            AUD_ERROR_INVALID_ARGUMENT);
   AUD_CHECK(two->name == "in");
   float value = 0;
   aud_host_get_param(h.host, aud_host_param_id("two", "a"), &value);
   AUD_CHECK(value == 0.5f);
   AUD_CHECK_NEAR(settled(f), 0.8125, 1e-6);
+}
+
+AUD_TEST(host_edit_sets_a_parameter_at_its_time) {
+  Fixture f;
+  Host h(f);
+  // The recorder notes the parameter events it gets with their offsets.
+  AUD_CHECK(h.edit("[{\"op\": \"create\", \"node\": {\"id\": \"rec\", \"type\": "
+                   "\"aud.test.recorder\"}}]") == AUD_OK);
+  aud_graph_start(f.graph);
+  f.render(256);
+  const aud::Json* params = nullptr;
+  aud::Json types;
+  size_t size = 0;
+  aud_host_node_types(h.host, nullptr, 0, &size);
+  std::string list(size + 1, '\0');
+  aud_host_node_types(h.host, &list[0], list.size(), &size);
+  AUD_CHECK(aud::parseJson(list.data(), size, &types, nullptr));
+  for (const aud::Json& type : types.array) {
+    if (type.find("typeId")->string == "aud.test.recorder") {
+      params = type.find("params");
+    }
+  }
+  const std::string id = params->array[0].find("id")->string;
+  const auto timed = [&](const std::string& node, const std::string& at) {
+    return "{\"op\": \"param\", \"node\": " + quoted(node) + ", \"param\": " +
+           quoted(id) + ", \"value\": 0.5, \"at\": " + at + "}";
+  };
+  g_records.clear();
+  AUD_CHECK(h.edit(listOf({timed("rec", "300")})) == AUD_OK);
+  f.render(256);
+  AUD_CHECK(g_records.size() == 1);
+  AUD_CHECK(!g_records.empty() &&
+            g_records[0].position + g_records[0].offset == 300);
+  // Of a node the same list creates.
+  g_records.clear();
+  AUD_CHECK(h.edit(listOf({"{\"op\": \"create\", \"node\": {\"id\": \"new\", "
+                           "\"type\": \"aud.test.recorder\"}}",
+                           timed("new", "600")})) == AUD_OK);
+  f.render(256);
+  AUD_CHECK(g_records.size() == 1);
+  AUD_CHECK(!g_records.empty() &&
+            g_records[0].position + g_records[0].offset == 600);
+  AUD_CHECK(h.edit(listOf({timed("rec", "0.5")})) ==
+            AUD_ERROR_INVALID_ARGUMENT);
+  // Further ahead than the scheduler looks.
+  AUD_CHECK(h.edit(listOf({timed("rec", "900000000")})) == AUD_ERROR_LOOKAHEAD);
+  AUD_CHECK(h.revision > 0 && h.refused() == std::vector<uint32_t>({0}));
+}
+
+AUD_TEST(host_describes_the_document_without_the_states) {
+  Fixture f;
+  Host h(f);
+  AUD_CHECK(h.edit(chain()) == AUD_OK);
+  Preset* two = g_lastPreset;
+  two->stateCallNs = 1;
+  size_t size = 0;
+  AUD_CHECK(aud_host_describe(h.host, nullptr, 0, &size) ==
+            AUD_ERROR_BUFFER_TOO_SMALL);
+  std::string text(size + 1, '\0');
+  AUD_CHECK(aud_host_describe(h.host, &text[0], text.size(), &size) == AUD_OK);
+  AUD_CHECK(aud_host_describe(nullptr, nullptr, 0, &size) ==
+            AUD_ERROR_INVALID_ARGUMENT);
+  text.resize(size);
+  AUD_CHECK(text.find("\"state\"") == std::string::npos);
+  AUD_CHECK(h.save().find("\"state\"") != std::string::npos);
+  Fixture g;
+  Host other(g);
+  AUD_CHECK(other.load(text) == AUD_OK);
+  AUD_CHECK(aud_host_num_nodes(other.host) == 3);
+}
+
+AUD_TEST(host_edit_keeps_the_document_within_its_length) {
+  Fixture f;
+  Host h(f, nullptr, 20000);
+  AUD_CHECK(h.edit(chain()) == AUD_OK);
+  const std::string saved = h.save();
+  const std::string half(8000, 'x');
+  AUD_CHECK(h.edit(listOf({text("one", "name", half)})) == AUD_OK);
+  AUD_CHECK(h.edit(listOf({text("two", "name", half + half)})) ==
+            AUD_ERROR_CAPACITY);
+  AUD_CHECK(h.complains("longer than 20000 bytes") && h.revision == 0);
+  // A text takes the place of another, and what goes makes room.
+  AUD_CHECK(h.edit(listOf({text("one", "name", half)})) == AUD_OK);
+  AUD_CHECK(h.edit(listOf({removal("one"), text("two", "name", half)})) ==
+            AUD_OK);
+  // A quotation mark takes two bytes in the text of the document.
+  std::string quotes;
+  for (int i = 0; i < 12000; ++i) quotes += "\\\"";
+  AUD_CHECK(h.edit(listOf({text("two", "name", quotes)})) ==
+            AUD_ERROR_CAPACITY);
+  AUD_CHECK(h.edit(listOf({param("two", "a", 0.5)})) == AUD_OK);
 }
 
 AUD_TEST(host_lists_the_node_types) {

@@ -96,7 +96,7 @@ std::string referenceDocument(const std::string& state = presetState(0.125f)) {
 }
 
 AudHost* hostOf(Fixture& f, const TempDir& dir) {
-  AudHostOptions options{sizeof(AudHostOptions), dir.path.c_str()};
+  AudHostOptions options{sizeof(AudHostOptions), dir.path.c_str(), 0};
   return aud_host_create(f.graph, &options);
 }
 
@@ -132,7 +132,7 @@ AUD_TEST(host_loads_a_document_and_applies_presets) {
   AudHost* host = hostOf(f, dir);
   AUD_CHECK(host != nullptr && aud_host_graph(host) == f.graph);
   AUD_CHECK(aud_host_create(nullptr, nullptr) == nullptr);
-  AudHostOptions bad{4, nullptr};
+  AudHostOptions bad{4, nullptr, 0};
   AUD_CHECK(aud_host_create(f.graph, &bad) == nullptr);
   AUD_CHECK(aud_host_graph(nullptr) == nullptr);
   AUD_CHECK(std::string(aud_host_last_error(nullptr)).empty());

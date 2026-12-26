@@ -1084,6 +1084,10 @@ typedef struct AudHostOptions {
   // Relative asset paths resolve against it; NULL leaves them relative to
   // the working directory.
   const char* base_directory;
+  // Edits that would make the document longer than about this many bytes are
+  // refused with AUD_ERROR_CAPACITY, the states of the nodes not counted; 0
+  // sets no limit. A document that is loaded is not measured.
+  uint64_t max_document_bytes;
 } AudHostOptions;
 
 // What aud_host_inspect reads from a document without a graph: its buses,
@@ -1180,7 +1184,7 @@ AUD_EXPORT int32_t aud_host_save(AudHost* host, char* buffer, size_t capacity,
 //    "toPort": 0}
 //   {"op": "disconnectEvents", ...}
 //   {"op": "param", "node": "osc", "param": "frequency", "value": 440,
-//    "rampFrames": 0}
+//    "rampFrames": 0, "at": 48000}     at a sample position; at once without
 //   {"op": "string", "node": "sampler", "key": "sfz_file",
 //    "value": "asset:piano"}
 //   {"op": "asset", "id": "piano", "path": "piano.sfz"}
@@ -1190,16 +1194,29 @@ AUD_EXPORT int32_t aud_host_save(AudHost* host, char* buffer, size_t capacity,
 // Then the new nodes are created with their presets and what the edits set
 // on them, and the topology is committed. An error up to there leaves the
 // graph and the document as they were, and `revision` is 0. Then the nodes
-// that were there take their strings and parameters; what a node or a full
-// queue refuses is left out, the rest is applied, the call returns the code of
-// the first refusal and aud_host_last_error names each by the place of its
-// edit. `revision` (NULL to ignore it) is not 0 then: the edits are in.
+// that were there take their strings and parameters, and every node those with
+// a time; what a node or a full queue refuses is left out, the rest is applied,
+// the call returns the code of the first refusal, aud_host_last_error names each
+// by the place of its edit and aud_host_refused_edits lists the places.
+// `revision` (NULL to ignore it) is not 0 then: the edits are in.
 //
 // It is the revision to wait for in aud_graph_revision; edits that set values
 // only commit nothing and return the last one. An asset whose last use the
 // edits take away leaves the document.
 AUD_EXPORT int32_t aud_host_edit(AudHost* host, const char* json,
                                  size_t length, uint32_t* revision);
+
+// [control] The places of the edits of the last aud_host_edit whose values a
+// node or a full queue refused although the rest is applied; returns their
+// number and writes at most `capacity` of them.
+AUD_EXPORT int32_t aud_host_refused_edits(AudHost* host, uint32_t* edits,
+                                          uint32_t capacity);
+
+// [control] Writes the document like aud_host_save, but compact and without the
+// state blobs: no node is parked for it, so it can be read while the graph
+// sounds. It shows what the graph is; only aud_host_save restores it.
+AUD_EXPORT int32_t aud_host_describe(AudHost* host, char* buffer,
+                                     size_t capacity, size_t* size);
 
 // [control] Writes the types registered with the graph as a JSON list, each in
 // the form AudNodeDescriptor.fromJson of the core's Dart side reads: what an
