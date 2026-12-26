@@ -426,6 +426,21 @@ AUD_TEST(host_refuses_documents_that_do_not_fit) {
   aud_host_destroy(host);
 }
 
+AUD_TEST(host_loads_a_document_from_before_the_graph_had_an_input) {
+  TempDir dir;
+  Fixture f(2, 1);
+  AudHost* host = hostOf(f, dir);
+  for (const char* json : {"{\"schema\": 1, \"outputChannels\": [1]}",
+                           "{\"schema\": 1, \"inputChannels\": [], \"outputChannels\": [1]}"}) {
+    AUD_CHECK(load(host, json) == AUD_OK);
+    // It is saved as one of this graph.
+    AUD_CHECK(!contains(saved(host).c_str(), "\"inputChannels\": []") && contains(saved(host).c_str(), "inputChannels"));
+  }
+  const char* other = "{\"schema\": 1, \"inputChannels\": [1], \"outputChannels\": [1]}";
+  AUD_CHECK(load(host, other) == AUD_ERROR_FORMAT);
+  aud_host_destroy(host);
+}
+
 AUD_TEST(host_replaces_the_document_while_rendering) {
   TempDir dir;
   Fixture f;

@@ -895,7 +895,13 @@ std::vector<uint32_t> graphBuses(AudGraph* graph, bool inputs) {
   }
 }
 
-bool checkBuses(AudGraph* graph, const Document& document, Error* error) {
+// A document without inputs loads into a graph that has some: it was saved
+// before the graph got them, and nothing in it listens to them.
+bool checkBuses(AudGraph* graph, Document* target, Error* error) {
+  Document& document = *target;
+  if (document.inputChannels.empty()) {
+    document.inputChannels = graphBuses(graph, true);
+  }
   if (graphBuses(graph, true) != document.inputChannels ||
       graphBuses(graph, false) != document.outputChannels) {
     return error->fail(AUD_ERROR_FORMAT,
@@ -2243,7 +2249,7 @@ AUD_EXPORT int32_t aud_host_load(AudHost* host, const char* json,
   Document document;
   Error error;
   if (!readDocument(host->graph, root, &document, &error) ||
-      !checkBuses(host->graph, document, &error) ||
+      !checkBuses(host->graph, &document, &error) ||
       !checkAssets(host, &document.assets, &error) ||
       !buildParams(&document, &error) ||
       !applyDocument(host, &document, &error)) {

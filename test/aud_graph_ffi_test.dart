@@ -1021,6 +1021,23 @@ void main() {
         expect(copy.toDocument(name: 'Demo'), document);
       });
 
+      test('takes a document from before the graph had an input', () {
+        final graph = AudGraphFfi(
+          listen: false,
+          inputChannels: const [2],
+          outputChannels: const [2],
+        );
+        addTearDown(graph.dispose);
+        graph.load(const AudGraphDocument(outputChannels: [2]));
+        expect(graph.toDocument().inputChannels, [2]);
+        expect(
+          () => graph.load(
+            const AudGraphDocument(inputChannels: [1], outputChannels: [2]),
+          ),
+          throwsArgumentError,
+        );
+      });
+
       test('refuses documents that do not fit', () {
         expect(
           () => graph.load(const AudGraphDocument(outputChannels: [2])),
