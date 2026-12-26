@@ -426,6 +426,21 @@ AUD_TEST(host_refuses_documents_that_do_not_fit) {
   aud_host_destroy(host);
 }
 
+AUD_TEST(host_loads_a_document_from_before_the_graph_had_an_input) {
+  TempDir dir;
+  Fixture f(2, 1);
+  AudHost* host = hostOf(f, dir);
+  for (const char* json : {"{\"schema\": 1, \"outputChannels\": [1]}",
+                           "{\"schema\": 1, \"inputChannels\": [], \"outputChannels\": [1]}"}) {
+    AUD_CHECK(load(host, json) == AUD_OK);
+    // It is saved as one of this graph.
+    AUD_CHECK(!contains(saved(host).c_str(), "\"inputChannels\": []") && contains(saved(host).c_str(), "inputChannels"));
+  }
+  const char* other = "{\"schema\": 1, \"inputChannels\": [1], \"outputChannels\": [1]}";
+  AUD_CHECK(load(host, other) == AUD_ERROR_FORMAT);
+  aud_host_destroy(host);
+}
+
 AUD_TEST(host_replaces_the_document_while_rendering) {
   TempDir dir;
   Fixture f;
@@ -490,6 +505,14 @@ AUD_TEST(host_applies_presets_and_relinks_assets) {
       "{\"schema\": 1, \"type\": \"aud.test.preset\", \"params\": {\"b\": 1, \"nope\": 2}}";
   AUD_CHECK(aud_host_apply_preset(host, "preset", bad, std::strlen(bad)) == AUD_ERROR_NOT_FOUND);
   AUD_CHECK(aud_host_get_param(host, b, &value) == AUD_OK && value == 55.0f);
+  // A check says the same and changes nothing.
+  const char* other =
+      "{\"schema\": 1, \"type\": \"aud.test.preset\", \"params\": {\"b\": 7}}";
+  AUD_CHECK(aud_host_check_preset(host, "preset", other, std::strlen(other)) == AUD_OK);
+  AUD_CHECK(aud_host_get_param(host, b, &value) == AUD_OK && value == 55.0f);
+  AUD_CHECK(aud_host_check_preset(host, "preset", bad, std::strlen(bad)) == AUD_ERROR_NOT_FOUND);
+  AUD_CHECK(aud_host_check_preset(host, "nothing", other, std::strlen(other)) == AUD_ERROR_NOT_FOUND);
+  AUD_CHECK(aud_host_check_preset(nullptr, "preset", other, 1) == AUD_ERROR_INVALID_ARGUMENT);
   // A state blob through the preset.
   const std::string withState =
       "{\"schema\": 1, \"type\": \"aud.test.preset\", \"state\": \"" +

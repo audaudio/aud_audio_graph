@@ -895,7 +895,13 @@ std::vector<uint32_t> graphBuses(AudGraph* graph, bool inputs) {
   }
 }
 
-bool checkBuses(AudGraph* graph, const Document& document, Error* error) {
+// A document without inputs loads into a graph that has some: it was saved
+// before the graph got them, and nothing in it listens to them.
+bool checkBuses(AudGraph* graph, Document* target, Error* error) {
+  Document& document = *target;
+  if (document.inputChannels.empty()) {
+    document.inputChannels = graphBuses(graph, true);
+  }
   if (graphBuses(graph, true) != document.inputChannels ||
       graphBuses(graph, false) != document.outputChannels) {
     return error->fail(AUD_ERROR_FORMAT,
@@ -2243,7 +2249,7 @@ AUD_EXPORT int32_t aud_host_load(AudHost* host, const char* json,
   Document document;
   Error error;
   if (!readDocument(host->graph, root, &document, &error) ||
-      !checkBuses(host->graph, document, &error) ||
+      !checkBuses(host->graph, &document, &error) ||
       !checkAssets(host, &document.assets, &error) ||
       !buildParams(&document, &error) ||
       !applyDocument(host, &document, &error)) {
@@ -2365,14 +2371,16 @@ AUD_EXPORT const char* aud_host_node_id(AudHost* host, int32_t node) {
   return nullptr;
 }
 
-AUD_EXPORT int32_t aud_host_apply_preset(AudHost* host, const char* node_id,
-                                         const char* json, size_t length) {
+// Reads a preset completely, so that a refused one changes nothing.
+static int32_t readPresetOf(AudHost* host, const char* node_id,
+                            const char* json, size_t length, HostNode** node,
+                            PresetParts* parts) {
   if (host == nullptr || node_id == nullptr || json == nullptr) {
     return AUD_ERROR_INVALID_ARGUMENT;
   }
   host->lastError.clear();
-  HostNode* node = nodeOf(host->document, node_id);
-  if (node == nullptr) {
+  *node = nodeOf(host->document, node_id);
+  if (*node == nullptr) {
     return refuse(host, AUD_ERROR_NOT_FOUND,
                   std::string("unknown node ") + node_id);
   }
@@ -2382,15 +2390,33 @@ AUD_EXPORT int32_t aud_host_apply_preset(AudHost* host, const char* node_id,
     return refuse(host, AUD_ERROR_INVALID_ARGUMENT,
                   "invalid JSON: " + parseError);
   }
-  // Read completely first, so that a refused preset changes nothing.
-  PresetParts parts;
   Error error;
-  if (!readPreset(root, node->id, node->type, node->descriptor,
-                  host->document.assets, &parts, &error) ||
-      !applyParts(host->graph, parts, host->document.assets, node, &error)) {
+  if (!readPreset(root, (*node)->id, (*node)->type, (*node)->descriptor,
+                  host->document.assets, parts, &error)) {
     return refuse(host, error);
   }
   return AUD_OK;
+}
+
+AUD_EXPORT int32_t aud_host_apply_preset(AudHost* host, const char* node_id,
+                                         const char* json, size_t length) {
+  HostNode* node = nullptr;
+  PresetParts parts;
+  const int32_t result =
+      readPresetOf(host, node_id, json, length, &node, &parts);
+  if (result != AUD_OK) return result;
+  Error error;
+  if (!applyParts(host->graph, parts, host->document.assets, node, &error)) {
+    return refuse(host, error);
+  }
+  return AUD_OK;
+}
+
+AUD_EXPORT int32_t aud_host_check_preset(AudHost* host, const char* node_id,
+                                         const char* json, size_t length) {
+  HostNode* node = nullptr;
+  PresetParts parts;
+  return readPresetOf(host, node_id, json, length, &node, &parts);
 }
 
 AUD_EXPORT int32_t aud_host_node_preset(AudHost* host, const char* node_id,

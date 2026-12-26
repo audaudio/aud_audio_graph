@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.4.0 - 2026-12-26
+
+### Changed
+
+- Load a document from before a graph had inputs
+- Play one node of a graph in another process
+
 ## 1.3.0 - 2026-12-26
 
 ### Added

@@ -1257,6 +1257,11 @@ AUD_EXPORT const char* aud_host_node_id(AudHost* host, int32_t node);
 AUD_EXPORT int32_t aud_host_apply_preset(AudHost* host, const char* node_id,
                                          const char* json, size_t length);
 
+// [control] Whether aud_host_apply_preset would take the preset for the node
+// `node_id`: AUD_OK, or what the validation refuses. Changes nothing.
+AUD_EXPORT int32_t aud_host_check_preset(AudHost* host, const char* node_id,
+                                         const char* json, size_t length);
+
 // [control] Writes the preset of the node `node_id` with its current
 // parameters, strings and state as JSON text, like aud_host_save.
 AUD_EXPORT int32_t aud_host_node_preset(AudHost* host, const char* node_id,

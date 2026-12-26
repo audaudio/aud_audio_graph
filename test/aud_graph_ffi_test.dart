@@ -1021,6 +1021,23 @@ void main() {
         expect(copy.toDocument(name: 'Demo'), document);
       });
 
+      test('takes a document from before the graph had an input', () {
+        final graph = AudGraphFfi(
+          listen: false,
+          inputChannels: const [2],
+          outputChannels: const [2],
+        );
+        addTearDown(graph.dispose);
+        graph.load(const AudGraphDocument(outputChannels: [2]));
+        expect(graph.toDocument().inputChannels, [2]);
+        expect(
+          () => graph.load(
+            const AudGraphDocument(inputChannels: [1], outputChannels: [2]),
+          ),
+          throwsArgumentError,
+        );
+      });
+
       test('refuses documents that do not fit', () {
         expect(
           () => graph.load(const AudGraphDocument(outputChannels: [2])),
@@ -1031,6 +1048,17 @@ void main() {
             const AudGraphDocument(
               outputChannels: [1],
               connections: [AudGraphConnection(from: 'x', to: 'graph')],
+            ),
+          ),
+          throwsArgumentError,
+        );
+        // It says it has no input, and yet listens to one
+        expect(
+          () => graph.load(
+            const AudGraphDocument(
+              outputChannels: [1],
+              nodes: [AudGraphDocumentNode(id: 'a', typeId: AudTap.typeId)],
+              connections: [AudGraphConnection(from: 'graph', to: 'a')],
             ),
           ),
           throwsArgumentError,

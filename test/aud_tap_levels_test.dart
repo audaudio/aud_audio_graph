@@ -39,6 +39,11 @@ void main() {
         read(AudTap.levelsPath, [1, 0.5, 0.25, 0.75, 3]),
         AudTapLevels.example(channel: 1, clipped: 3),
       );
+      // As it comes from another process
+      expect(
+        read(AudTap.levelsPath, [1, 0.5, 0.25, 0.75, const AudOscInt64(3)]),
+        AudTapLevels.example(channel: 1, clipped: 3),
+      );
       expect(read('/reduction', [1, 0.5, 0.25, 0.75, 3]), isNull);
       expect(read(AudTap.levelsPath, [1, 0.5]), isNull);
       expect(read(AudTap.levelsPath, ['1', 0.5, 0.25, 0.75, 3]), isNull);

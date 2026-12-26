@@ -1217,14 +1217,16 @@ class AudGraphFfi implements AudGraph {
 
   /// Builds the assets, nodes, connections and transport settings of
   /// [document] in one transaction and returns the nodes by their ids. The
-  /// buses of the document have to match the graph's; the asset paths
+  /// buses of the document have to match the graph's, but it may name no
+  /// inputs, as one from before the graph had some; the asset paths
   /// resolve against [baseDirectory] (see [addAsset]).
   @override
   Map<String, AudNode> load(
     AudGraphDocument document, {
     String? baseDirectory,
   }) {
-    if (document.inputChannels.join(',') != inputChannels.join(',') ||
+    if (document.inputChannels.isNotEmpty &&
+            document.inputChannels.join(',') != inputChannels.join(',') ||
         document.outputChannels.join(',') != outputChannels.join(',')) {
       throw ArgumentError.value(
         document,
@@ -1232,7 +1234,14 @@ class AudGraphFfi implements AudGraph {
         'The buses of the document do not match the graph',
       );
     }
-    final problems = document.validate();
+    final problems = [
+      ...document.validate(),
+      // Without inputs there is no bus such a connection could start at
+      if (document.inputChannels.isEmpty)
+        for (final connection in document.connections)
+          if (connection.from == AudGraphDocument.graphId)
+            'the document has no input for ${connection.to}',
+    ];
     if (problems.isNotEmpty) {
       throw ArgumentError.value(document, 'document', problems.join('; '));
     }

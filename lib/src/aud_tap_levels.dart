@@ -4,6 +4,8 @@
 // Use of this source code is governed by terms that can be
 // found in the LICENSE file in the root of this package.
 
+import 'package:aud_audio_core/aud_audio_core.dart';
+
 import 'aud_node_message.dart';
 import 'aud_tap.dart';
 
@@ -19,7 +21,8 @@ class AudTapLevels {
     required this.clipped,
   });
 
-  /// The levels a tap sent as [message], null for any other message.
+  /// The levels a tap sent as [message], null for any other message. Also of
+  /// a tap in another process, whose count of 64 bits is an [AudOscInt64].
   static AudTapLevels? fromMessage(AudNodeMessage message) {
     if (message.path != AudTap.levelsPath) return null;
     return switch (message.arguments) {
@@ -28,7 +31,7 @@ class AudTapLevels {
         final double peak,
         final double rms,
         final double held,
-        final int clipped,
+        final int clipped || AudOscInt64(value: final clipped),
       ] =>
         AudTapLevels(
           channel: channel,

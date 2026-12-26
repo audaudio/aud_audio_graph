@@ -420,7 +420,9 @@ The remote graph answers from its copy of the document and checks types, buses
 and ranges before it sends. What the other side refuses is taken back; the edits
 behind it stay. It knows sample positions of the other graph as times, no other
 clock. An error that only the compiler finds, such as a cycle, arrives with
-`adopted`, while `AudGraph` throws it from `transaction`.
+`adopted`, while `AudGraph` throws it from `transaction`. `sendMidi` plays a
+MIDI message on one node alone; the other side ends the held notes when the link
+closes.
 
 ### The realtime contract under test
 
