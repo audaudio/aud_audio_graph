@@ -78,6 +78,10 @@ class AudRemoteGraph implements AudGraphClient {
   late List<AudNodeDescriptor> _nodeTypes;
   late AudNode _io;
 
+  // Whether the instance knows temporary nodes; one of an older version does
+  // not name them with its document.
+  bool _hasTemporary = false;
+
   // What the instance confirmed last, and what it will be with the edits that
   // are under way and those that wait for the next transaction.
   _Copy _confirmed = _Copy();
@@ -91,6 +95,10 @@ class AudRemoteGraph implements AudGraphClient {
   Map<String, AudGraphAsset> _documentAssets = const {};
   final Map<String, AudGraphAsset> _addedAssets = {};
   AudGraphAsset? _asset(String id) => _addedAssets[id] ?? _documentAssets[id];
+
+  // Those that came with a temporary node. They are in no document, unless a
+  // node that is saved names them, too.
+  final Set<String> _temporaryAssets = {};
 
   int _nextHandle = 1;
   int _nextId = 1;
@@ -159,7 +167,19 @@ class AudRemoteGraph implements AudGraphClient {
   Map<String, String> stringsOf(AudNode node) =>
       Map.unmodifiable(_live.nodes[node.handle]?.strings ?? const {});
 
+  /// Whether [node] is temporary: its editor created it as such, see
+  /// [createNode].
+  bool isTemporary(AudNode node) =>
+      _live.nodes[node.handle]?.isTemporary ?? false;
+
   // ...........................................................................
+  /// Creates an instance of [typeId]; see [AudGraphClient.createNode].
+  ///
+  /// With [isTemporary] the node is there for this editor only, e.g. a recorder
+  /// or a preview. The instance never saves it, nor its connections and its
+  /// files, does not count it as a change of its document and removes it when
+  /// the link closes. It also goes when the instance loads another document. An
+  /// instance of an older version creates a node like any other.
   @override
   AudNode createNode(
     String typeId, {
@@ -168,6 +188,7 @@ class AudRemoteGraph implements AudGraphClient {
     List<int>? outputChannels,
     int delayFrames = 0,
     AudNodePreset? preset,
+    bool isTemporary = false,
   }) {
     _checkOpen();
     if (name != null && nodeNamed(name) != null) {
@@ -210,10 +231,17 @@ class AudRemoteGraph implements AudGraphClient {
     for (final value in preset?.strings.values ?? const <String>[]) {
       _waiting.addAll(_assetEdits(value));
     }
+    final temporary = isTemporary && _hasTemporary;
+    if (temporary) _markAssets(_assetsOf([?preset?.strings]));
     _wait((
-      json: {'op': 'create', 'node': entry.toJson()},
+      json: {
+        'op': 'create',
+        'node': entry.toJson(),
+        if (temporary) 'temporary': true,
+      },
       apply: (copy) => copy.nodes[handle] = _RemoteNode(
         node,
+        isTemporary: temporary,
         delayFrames: delayFrames,
         params: {...?preset?.params},
         strings: {...?preset?.strings},
@@ -297,6 +325,13 @@ class AudRemoteGraph implements AudGraphClient {
   int setString(AudNode node, Object key, String value) {
     final id = key is String ? key : _stringId(node, key as int);
     node.stringKey(id);
+    if (isTemporary(node)) {
+      _markAssets(
+        _assetsOf([
+          {id: value},
+        ]),
+      );
+    }
     _set(node, 'set string $id of ${node.name}', [
       ..._assetEdits(value),
       (
@@ -373,20 +408,27 @@ class AudRemoteGraph implements AudGraphClient {
   void addAsset(AudGraphAsset asset) => _addedAssets[asset.id] = asset;
 
   /// The copy of the document, without the states of the nodes: the instance
-  /// saves those with its own state.
+  /// saves those with its own state. Temporary nodes are not part of it.
   @override
   AudGraphDocument toDocument({String name = ''}) {
+    final saved = _live.nodes.values.where((node) => !node.isTemporary);
     final names = {
       0: AudGraphDocument.graphId,
-      for (final node in _live.nodes.values) node.node.handle: node.node.name,
+      for (final node in saved) node.node.handle: node.node.name,
     };
+    final files = _temporaryAssets.difference(
+      _assetsOf(saved.map((node) => node.strings)),
+    );
     return AudGraphDocument(
       name: name,
       inputChannels: _io.outputChannels,
       outputChannels: _io.inputChannels,
-      assets: List.unmodifiable({..._documentAssets, ..._addedAssets}.values),
+      assets: List.unmodifiable([
+        for (final asset in {..._documentAssets, ..._addedAssets}.values)
+          if (!files.contains(asset.id)) asset,
+      ]),
       nodes: [
-        for (final node in _live.nodes.values)
+        for (final node in saved)
           AudGraphDocumentNode(
             id: node.node.name,
             typeId: node.node.typeId,
@@ -403,26 +445,39 @@ class AudRemoteGraph implements AudGraphClient {
       ],
       connections: [
         for (final c in _live.connections)
-          AudGraphConnection(
-            from: names[c.from]!,
-            fromBus: c.fromBus,
-            to: names[c.to]!,
-            toBus: c.toBus,
-            lowLatency: c.lowLatency,
-          ),
+          if ((names[c.from], names[c.to]) case (final from?, final to?))
+            AudGraphConnection(
+              from: from,
+              fromBus: c.fromBus,
+              to: to,
+              toBus: c.toBus,
+              lowLatency: c.lowLatency,
+            ),
       ],
       eventConnections: [
         for (final c in _live.eventConnections)
-          AudGraphEventConnection(
-            from: names[c.from]!,
-            fromPort: c.fromPort,
-            to: names[c.to]!,
-            toPort: c.toPort,
-          ),
+          if ((names[c.from], names[c.to]) case (final from?, final to?))
+            AudGraphEventConnection(
+              from: from,
+              fromPort: c.fromPort,
+              to: to,
+              toPort: c.toPort,
+            ),
       ],
       transport: _confirmed.transport,
     );
   }
+
+  // The ids of the assets the string settings of some nodes name.
+  static Set<String> _assetsOf(Iterable<Map<String, String>> settings) => {
+    for (final strings in settings)
+      for (final value in strings.values) ?AudGraphAsset.idOf(value),
+  };
+
+  // Remembers the assets a temporary node names. One the document had before
+  // stays an asset of the document.
+  void _markAssets(Set<String> ids) =>
+      _temporaryAssets.addAll(ids.difference(_documentAssets.keys.toSet()));
 
   // ...........................................................................
   // Sending
@@ -582,8 +637,19 @@ class AudRemoteGraph implements AudGraphClient {
         outputChannels: document.outputChannels,
       );
     }
-    _confirmed = _copyOf(document);
+    final temporary = json['temporary'] as List?;
+    _hasTemporary = temporary != null;
+    _confirmed = _copyOf(document, {...?temporary});
+    final tried = _assetsOf([
+      for (final node in _confirmed.nodes.values)
+        if (node.isTemporary) node.strings,
+    ]);
+    _markAssets(tried);
     _documentAssets = {for (final asset in document.assets) asset.id: asset};
+    // What is left without a temporary node belongs to the document.
+    _temporaryAssets.removeWhere(
+      (id) => _documentAssets.containsKey(id) && !tried.contains(id),
+    );
     _rebuild();
     _onAdopted((json['revision'] as num?)?.toInt() ?? 0);
     if (!_opened.isCompleted) _opened.complete();
@@ -593,7 +659,7 @@ class AudRemoteGraph implements AudGraphClient {
   // its handle, so that the nodes an app holds stay valid. The live copy does
   // not count: there a node whose removal is under way is gone already, and
   // one that waits may have the name of a node of somebody else.
-  _Copy _copyOf(AudGraphDocument document) {
+  _Copy _copyOf(AudGraphDocument document, Set<Object?> temporary) {
     final copy = _Copy()..transport = document.transport;
     final handles = {AudGraphDocument.graphId: 0};
     for (final entry in document.nodes) {
@@ -612,6 +678,7 @@ class AudRemoteGraph implements AudGraphClient {
       handles[entry.id] = node.handle;
       copy.nodes[node.handle] = _RemoteNode(
         node,
+        isTemporary: temporary.contains(entry.id),
         delayFrames: entry.delayFrames,
         params: {...?entry.preset?.params},
         strings: {...?entry.preset?.strings},
@@ -791,12 +858,14 @@ class _Batch {
 class _RemoteNode {
   _RemoteNode(
     this.node, {
+    required this.isTemporary,
     required this.delayFrames,
     required this.params,
     required this.strings,
   });
 
   final AudNode node;
+  final bool isTemporary;
   final int delayFrames;
   final Map<String, double> params;
   final Map<String, String> strings;
@@ -902,6 +971,7 @@ class _Copy {
     for (final MapEntry(key: handle, value: node) in nodes.entries) {
       copy.nodes[handle] = _RemoteNode(
         node.node,
+        isTemporary: node.isTemporary,
         delayFrames: node.delayFrames,
         params: {...node.params},
         strings: {...node.strings},

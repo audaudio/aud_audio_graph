@@ -423,6 +423,13 @@ final result = host.edit([
 print(result.revision);                                 // adopted with a later block
 ```
 
+Ein Knoten kann nur vorübergehend da sein, etwa ein Rekorder oder eine Vorschau:
+Mit `'temporary': true` neben `node` in seiner Änderung `create` spielt er wie
+jeder andere, aber `aud_host_save` lässt ihn weg, samt seinen Verbindungen und den
+Dateien, die mit ihm kamen. `aud_host_changed_document` sagt, ob die letzten
+Änderungen etwas geändert haben, das gespeichert wird, `aud_host_is_temporary`,
+welche Knoten vorübergehend sind; `aud_host_describe` nennt alle.
+
 ### Eine Schnittstelle für einen Graphen hier und anderswo
 
 `AudGraphClient` ist der Teil eines Graphen, mit dem eine App ihren Klang baut:
@@ -446,6 +453,17 @@ Sample-Position des anderen Graphen. Einen Fehler, den erst das Übersetzen
 findet, etwa einen Kreis, liefert `adopted`; `AudGraph` wirft ihn aus
 `transaction`. `sendMidi` spielt eine MIDI-Nachricht auf einem Knoten allein; die
 andere Seite beendet gehaltene Noten, wenn die Verbindung schließt.
+
+Einen Knoten, den der Editor nur für sich braucht, legt er mit `isTemporary` an.
+Kein Dokument enthält ihn, weder das, das die andere Seite speichert, noch
+`toDocument`, und die andere Seite entfernt ihn, wenn die Verbindung endet, wie
+auch immer das geschieht:
+
+```dart
+final level = graph.createNode('aud.graph.tap', name: 'level', isTemporary: true);
+graph.transaction((tx) => tx.connect(graph.io, level));
+print(graph.isTemporary(level));                        // false with an older version there
+```
 
 ### Der Realtime-Vertrag unter Test
 

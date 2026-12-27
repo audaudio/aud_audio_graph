@@ -400,6 +400,13 @@ final result = host.edit([
 print(result.revision);                                 // adopted with a later block
 ```
 
+A node may be there for a while only, e.g. a recorder or a preview: with
+`'temporary': true` beside `node` in its edit `create` it plays like any other,
+but `aud_host_save` leaves it out, with its connections and the files that came
+with it. `aud_host_changed_document` says whether the last edits changed what is
+saved, `aud_host_is_temporary` which nodes are temporary; `aud_host_describe`
+has them all.
+
 ### One interface for a graph here and elsewhere
 
 `AudGraphClient` is the part of a graph an app builds its sound with: nodes,
@@ -423,6 +430,16 @@ clock. An error that only the compiler finds, such as a cycle, arrives with
 `adopted`, while `AudGraph` throws it from `transaction`. `sendMidi` plays a
 MIDI message on one node alone; the other side ends the held notes when the link
 closes.
+
+A node the editor needs only for itself is created with `isTemporary`. No
+document has it, neither the one the other side saves nor `toDocument`, and the
+other side removes it when the link closes, however that happens:
+
+```dart
+final level = graph.createNode('aud.graph.tap', name: 'level', isTemporary: true);
+graph.transaction((tx) => tx.connect(graph.io, level));
+print(graph.isTemporary(level));                        // false with an older version there
+```
 
 ### The realtime contract under test
 

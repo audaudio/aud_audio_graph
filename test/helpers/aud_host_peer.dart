@@ -17,8 +17,8 @@ import 'package:aud_audio_graph/aud_audio_graph_ffi.dart';
 /// two processes.
 class AudHostPeer {
   /// Creates the peer over a graph of its own that takes [params] parameters
-  /// per block.
-  AudHostPeer({int params = 0, int outputs = 1})
+  /// per block. One that is [isOld] does not know temporary nodes.
+  AudHostPeer({int params = 0, int outputs = 1, this.isOld = false})
     : graph = AudGraphFfi(
         listen: false,
         maxFrames: 256,
@@ -36,6 +36,9 @@ class AudHostPeer {
     );
     graph.start();
   }
+
+  /// Whether this is an instance from before there were temporary nodes.
+  final bool isOld;
 
   /// The graph of the instance.
   final AudGraphFfi graph;
@@ -84,6 +87,11 @@ class AudHostPeer {
     'kind': 'document',
     'revision': _adopted,
     'document': host.describe().toJson(),
+    if (!isOld)
+      'temporary': [
+        for (final id in host.nodeIds)
+          if (host.isTemporary(id)) id,
+      ],
     if (withTypes) 'types': [for (final type in host.nodeTypes) type.toJson()],
   });
 

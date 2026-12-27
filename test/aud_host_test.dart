@@ -184,6 +184,25 @@ void main() {
       expect(described.connections, host.saveDocument().connections);
     });
 
+    test('leaves temporary nodes out of what it saves', () {
+      host.loadDocument(chain());
+      final saved = host.save();
+      host.edit([
+        {
+          'op': 'create',
+          'node': {'id': 'try', 'type': 'aud.graph.oscillator'},
+          'temporary': true,
+        },
+        {'op': 'connect', 'from': 'try', 'to': 'mixer', 'toBus': 1},
+      ]);
+      expect(host.isTemporary('try'), isTrue);
+      expect(host.isTemporary('osc'), isFalse);
+      expect(host.isTemporary('nothing'), isFalse);
+      expect(host.save(), saved);
+      expect(host.describe().nodes.last.id, 'try');
+      expect(host.describe().connections, hasLength(5));
+    });
+
     test('refuses edits beyond the longest document', () {
       final small = AudHost(graph, maxDocumentBytes: 1000);
       addTearDown(small.dispose);

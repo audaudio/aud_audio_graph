@@ -168,6 +168,12 @@ std::string at(const std::string& node, const std::string& id, double value,
   return edit + ", \"at\": " + std::to_string(position) + "}";
 }
 
+// The edit that creates a node, for a while only.
+std::string temporary(std::string created) {
+  created.pop_back();
+  return created + ", \"temporary\": true}";
+}
+
 std::string listOf(const std::vector<std::string>& edits) {
   std::string list = "[";
   for (const std::string& edit : edits) {
@@ -322,6 +328,166 @@ AUD_TEST(host_edit_keeps_the_assets_that_are_used) {
   AUD_CHECK(h.edit(listOf({text("one", "file", "mine"),
                            asset("song", "other.txt")})) == AUD_OK);
   AUD_CHECK(one->file == "mine" && aud_host_num_assets(h.host) == 1);
+}
+
+AUD_TEST(host_edit_never_saves_a_temporary_node) {
+  Fixture f;
+  Host h(f);
+  AUD_CHECK(aud_host_changed_document(h.host) == 0);
+  AUD_CHECK(h.edit(chain()) == AUD_OK);
+  AUD_CHECK(aud_graph_start(f.graph) == AUD_OK);
+  AUD_CHECK(aud_host_changed_document(h.host) == 1);
+  AUD_CHECK_NEAR(settled(f), 0.75, 1e-6);
+  const std::string saved = h.save();
+  // It plays, sends events and takes values like any other.
+  AUD_CHECK(h.edit(listOf({temporary(constant("try", 0.125f)),
+                           link("connect", "try", "mix", 2),
+                           "{\"op\": \"connectEvents\", \"from\": \"graph\", "
+                           "\"to\": \"try\"}"})) == AUD_OK);
+  AUD_CHECK(h.revision > 0 && aud_host_changed_document(h.host) == 0);
+  AUD_CHECK_NEAR(settled(f), 0.875, 1e-6);
+  AUD_CHECK(h.save() == saved);
+  AUD_CHECK(h.edit(listOf({param("try", "a", 0.0625),
+                           text("try", "name", "mine")})) == AUD_OK);
+  AUD_CHECK(aud_host_changed_document(h.host) == 0);
+  AUD_CHECK_NEAR(settled(f), 0.8125, 1e-6);
+  AUD_CHECK(h.save() == saved);
+  // The host knows it all the same.
+  const int32_t handle = aud_host_node(h.host, "try");
+  AUD_CHECK(aud_host_is_temporary(h.host, handle) == 1);
+  AUD_CHECK(aud_host_is_temporary(h.host, aud_host_node(h.host, "one")) == 0);
+  AUD_CHECK(aud_host_is_temporary(h.host, 999999) == AUD_ERROR_NOT_FOUND);
+  AUD_CHECK(aud_host_is_temporary(nullptr, handle) == AUD_ERROR_INVALID_ARGUMENT);
+  AUD_CHECK(aud_host_changed_document(nullptr) == AUD_ERROR_INVALID_ARGUMENT);
+  size_t size = 0;
+  aud_host_describe(h.host, nullptr, 0, &size);
+  std::string described(size + 1, '\0');
+  AUD_CHECK(aud_host_describe(h.host, &described[0], described.size(), &size) ==
+            AUD_OK);
+  AUD_CHECK(described.find("\"try\"") != std::string::npos);
+  // Its connections go like its values, and with it.
+  AUD_CHECK(h.edit(listOf({link("disconnect", "try", "mix", 2),
+                           "{\"op\": \"disconnectEvents\", \"from\": "
+                           "\"graph\", \"to\": \"try\"}"})) == AUD_OK);
+  AUD_CHECK(aud_host_changed_document(h.host) == 0);
+  AUD_CHECK_NEAR(settled(f), 0.75, 1e-6);
+  // One edit of another node is enough to change the document.
+  AUD_CHECK(h.edit(listOf({param("try", "a", 0.5), param("one", "a", 0.5)})) ==
+            AUD_OK);
+  AUD_CHECK(aud_host_changed_document(h.host) == 1);
+  AUD_CHECK(h.edit(listOf({param("one", "a", 0.25)})) == AUD_OK);
+  AUD_CHECK(h.edit(listOf({removal("try")})) == AUD_OK);
+  AUD_CHECK(aud_host_changed_document(h.host) == 0);
+  AUD_CHECK(aud_host_num_nodes(h.host) == 3);
+  AUD_CHECK(h.save() == saved);
+  // The one that takes its id is an ordinary node.
+  AUD_CHECK(h.edit(listOf({constant("try", 0.5f)})) == AUD_OK);
+  AUD_CHECK(aud_host_changed_document(h.host) == 1);
+  AUD_CHECK(h.save().find("\"try\"") != std::string::npos);
+  // What is refused changes nothing.
+  AUD_CHECK(h.edit(listOf({removal("try"), removal("none")})) ==
+            AUD_ERROR_NOT_FOUND);
+  AUD_CHECK(aud_host_changed_document(h.host) == 0);
+  std::string wrong = temporary(constant("more", 0.5f));
+  wrong.replace(wrong.rfind("true"), 4, "1");
+  AUD_CHECK(h.edit(listOf({wrong})) == AUD_ERROR_INVALID_ARGUMENT);
+  AUD_CHECK(h.complains("temporary is a boolean"));
+  // Another document takes all of them along.
+  AUD_CHECK(h.edit(listOf({temporary(constant("more", 0.5f))})) == AUD_OK);
+  AUD_CHECK(h.load(saved) == AUD_OK);
+  AUD_CHECK(aud_host_node(h.host, "more") == AUD_ERROR_NOT_FOUND);
+}
+
+AUD_TEST(host_edit_never_saves_the_assets_of_a_temporary_node) {
+  Folder folder;
+  Fixture f;
+  Host h(f, folder.path.c_str());
+  const auto tried = [](const std::string& id, const std::string& file) {
+    return temporary(constant(id, 0.5f, "\"file\": " + quoted(file)));
+  };
+  const auto saves = [&](const char* id) {
+    return h.save().find(quoted(id)) != std::string::npos;
+  };
+  AUD_CHECK(h.edit(listOf({asset("idle", "other.txt"), constant("one", 0.5f)})) ==
+            AUD_OK);
+  const std::string saved = h.save();
+  // The file it came with, also one it takes later or that moves.
+  AUD_CHECK(h.edit(listOf({asset("song", "song.txt"),
+                           tried("try", "asset:song")})) == AUD_OK);
+  AUD_CHECK(aud_host_changed_document(h.host) == 0 && h.save() == saved);
+  AUD_CHECK(aud_host_num_assets(h.host) == 2);
+  AUD_CHECK(h.edit(listOf({asset("song", "other.txt")})) == AUD_OK);
+  AUD_CHECK(aud_host_changed_document(h.host) == 0 && h.save() == saved);
+  AUD_CHECK(h.edit(listOf({asset("next", "song.txt"),
+                           text("try", "file", "asset:next")})) == AUD_OK);
+  AUD_CHECK(aud_host_changed_document(h.host) == 0 && h.save() == saved);
+  AUD_CHECK(aud_host_num_assets(h.host) == 2);
+  // One the document had is not lost when it was only tried, and naming it again
+  // is no change; another path is one.
+  AUD_CHECK(h.edit(listOf({asset("idle", "other.txt"),
+                           text("try", "file", "asset:idle")})) == AUD_OK);
+  AUD_CHECK(aud_host_changed_document(h.host) == 0);
+  AUD_CHECK(h.save() == saved && aud_host_num_assets(h.host) == 1);
+  AUD_CHECK(h.edit(listOf({asset("idle", "song.txt")})) == AUD_OK);
+  AUD_CHECK(aud_host_changed_document(h.host) == 1);
+  AUD_CHECK(h.edit(listOf({asset("idle", "other.txt")})) == AUD_OK);
+  AUD_CHECK(h.edit(listOf({removal("try")})) == AUD_OK);
+  AUD_CHECK(h.save() == saved && aud_host_num_assets(h.host) == 1);
+  // Nothing is left of a node that came and went in one list.
+  AUD_CHECK(h.edit(listOf({asset("song", "song.txt"),
+                           tried("try", "asset:song"), removal("try")})) ==
+            AUD_OK);
+  AUD_CHECK(aud_host_changed_document(h.host) == 0 && h.save() == saved);
+  AUD_CHECK(aud_host_num_assets(h.host) == 1);
+  // A node that is saved makes the asset one of the document, until only the
+  // temporary one is left.
+  AUD_CHECK(h.edit(listOf({asset("song", "song.txt"),
+                           tried("try", "asset:song")})) == AUD_OK);
+  AUD_CHECK(h.edit(listOf({text("one", "file", "asset:song")})) == AUD_OK);
+  AUD_CHECK(aud_host_changed_document(h.host) == 1 && saves("song"));
+  AUD_CHECK(h.edit(listOf({text("one", "file", "none")})) == AUD_OK);
+  AUD_CHECK(aud_host_changed_document(h.host) == 1 && !saves("song"));
+  AUD_CHECK(aud_host_num_assets(h.host) == 2);
+  // A preset of another node does not know it: nothing would be left of the
+  // file once the temporary node is gone. One of the node itself does.
+  const std::string preset =
+      "{\"schema\": 1, \"type\": \"aud.test.preset\", \"strings\": "
+      "{\"file\": \"asset:song\"}}";
+  AUD_CHECK(aud_host_check_preset(h.host, "one", preset.data(),
+                                  preset.size()) == AUD_ERROR_NOT_FOUND);
+  AUD_CHECK(aud_host_apply_preset(h.host, "one", preset.data(),
+                                  preset.size()) == AUD_ERROR_NOT_FOUND);
+  AUD_CHECK(h.complains("unknown asset song"));
+  AUD_CHECK(aud_host_apply_preset(h.host, "try", preset.data(),
+                                  preset.size()) == AUD_OK);
+  AUD_CHECK(h.edit(listOf({removal("try")})) == AUD_OK);
+  AUD_CHECK(aud_host_num_assets(h.host) == 1);
+}
+
+AUD_TEST(host_edit_gives_a_temporary_node_no_say_in_the_document) {
+  Folder folder;
+  Fixture f;
+  registerStrict(f);
+  Host h(f, folder.path.c_str());
+  AUD_CHECK(h.edit(listOf({asset("song", "song.txt"),
+                           constant("one", 0.5f, "\"file\": \"asset:song\""),
+                           temporary(strict("try", "asset:song"))})) == AUD_OK);
+  // The node of the document takes the file, the temporary one refuses it.
+  AUD_CHECK(h.edit(listOf({asset("song", "bad.txt")})) ==
+            AUD_ERROR_INVALID_ARGUMENT);
+  AUD_CHECK(h.revision > 0 && h.refused() == std::vector<uint32_t>{0});
+  AUD_CHECK(aud_host_changed_document(h.host) == 1);
+  AUD_CHECK(h.save().find("bad.txt") != std::string::npos);
+  // An asset of its own keeps the path the node plays.
+  AUD_CHECK(h.edit(listOf({asset("mine", "song.txt"),
+                           text("try", "file", "asset:mine")})) == AUD_OK);
+  AUD_CHECK(h.edit(listOf({asset("mine", "bad.txt")})) ==
+            AUD_ERROR_INVALID_ARGUMENT);
+  AUD_CHECK(aud_host_changed_document(h.host) == 0);
+  AudHostAsset found{};
+  found.struct_size = sizeof(AudHostAsset);
+  AUD_CHECK(aud_host_asset(h.host, 1, &found) == AUD_OK);
+  AUD_CHECK(std::string(found.path) == "song.txt");
 }
 
 AUD_TEST(host_edit_leaves_a_document_that_loads_when_a_node_refuses) {
