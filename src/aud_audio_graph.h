@@ -1172,7 +1172,8 @@ AUD_EXPORT int32_t aud_host_load(AudHost* host, const char* json,
 // AUD_ERROR_BUFFER_TOO_SMALL with the needed length when `capacity` is
 // smaller than the length plus the terminator. The nodes and connections
 // are those of the loaded document with the edits of aud_host_edit; edits
-// made on the graph directly are not part of it.
+// made on the graph directly are not part of it, and neither are temporary
+// nodes, their connections and the assets only they name.
 AUD_EXPORT int32_t aud_host_save(AudHost* host, char* buffer, size_t capacity,
                                  size_t* size);
 
@@ -1181,7 +1182,8 @@ AUD_EXPORT int32_t aud_host_save(AudHost* host, char* buffer, size_t capacity,
 // starts from an empty document with the buses of the graph. Nodes are named
 // by their document ids, "graph" is the graph itself. The edits:
 //
-//   {"op": "create", "node": {...}}      a node entry of the document schema
+//   {"op": "create", "node": {...},      a node entry of the document schema;
+//    "temporary": false}                 with true a temporary node, see below
 //   {"op": "remove", "node": "osc"}      with its connections
 //   {"op": "connect", "from": "osc", "fromBus": 0, "to": "graph", "toBus": 0,
 //    "lowLatency": false}
@@ -1214,6 +1216,12 @@ AUD_EXPORT int32_t aud_host_save(AudHost* host, char* buffer, size_t capacity,
 // It is the revision to wait for in aud_graph_revision; edits that set values
 // only commit nothing and return the last one. An asset whose last use the
 // edits take away leaves the document.
+//
+// A temporary node plays like any other, but no document has it: aud_host_save
+// leaves it out with its connections and the assets that came with it, and a
+// preset of another node does not find those either. It is there until it is
+// removed or another document is loaded, e.g. for a recorder or a preview that
+// concerns nobody but who edits.
 AUD_EXPORT int32_t aud_host_edit(AudHost* host, const char* json,
                                  size_t length, uint32_t* revision);
 
@@ -1223,9 +1231,15 @@ AUD_EXPORT int32_t aud_host_edit(AudHost* host, const char* json,
 AUD_EXPORT int32_t aud_host_refused_edits(AudHost* host, uint32_t* edits,
                                           uint32_t capacity);
 
+// [control] Whether the last aud_host_edit changed what aud_host_save writes:
+// 1, or 0 when it was refused as a whole, had no edits or concerned temporary
+// nodes only.
+AUD_EXPORT int32_t aud_host_changed_document(AudHost* host);
+
 // [control] Writes the document like aud_host_save, but compact and without the
 // state blobs: no node is parked for it, so it can be read while the graph
-// sounds. It shows what the graph is; only aud_host_save restores it.
+// sounds. It shows what the graph is, with the temporary nodes among the
+// others; only aud_host_save restores it.
 AUD_EXPORT int32_t aud_host_describe(AudHost* host, char* buffer,
                                      size_t capacity, size_t* size);
 
@@ -1247,6 +1261,10 @@ AUD_EXPORT int32_t aud_host_node(AudHost* host, const char* id);
 // [control] The document id of a node handle; NULL for a handle the
 // document does not know.
 AUD_EXPORT const char* aud_host_node_id(AudHost* host, int32_t node);
+
+// [control] Whether an edit created the node with this handle as a temporary
+// one: 1 or 0, or AUD_ERROR_NOT_FOUND for a handle the document does not know.
+AUD_EXPORT int32_t aud_host_is_temporary(AudHost* host, int32_t node);
 
 // [control] Applies a node preset (JSON of aud_node_preset.schema.json) to
 // the node `node_id`: the strings on the calling thread, the state blob

@@ -122,6 +122,7 @@ struct HostAssetEntry {
   std::string path;      // as the document names it
   std::string resolved;  // what the nodes receive
   bool exists = false;
+  bool isTemporary = false;  // only temporary nodes name it; never saved
 };
 
 // What a preset sets, read and checked against the node's type.
@@ -156,6 +157,7 @@ struct HostNode {
   std::string type;
   const AudNodeDescriptor* descriptor = nullptr;
   int32_t handle = 0;
+  bool isTemporary = false;  // never saved, nor are its connections
   std::vector<uint32_t> inputChannels;
   std::vector<uint32_t> outputChannels;
   uint32_t delayFrames = 0;
@@ -193,6 +195,7 @@ struct Document {
   std::vector<HostEventConnection> events;
   HostTransport transport;
   std::vector<HostParamEntry> params;  // sorted by id
+  bool isChanged = false;  // whether the last edits changed what is saved
 };
 
 }  // namespace
@@ -349,6 +352,19 @@ HostNode* nodeOf(Document& document, const std::string& id) {
     if (node.id == id) return &node;
   }
   return nullptr;
+}
+
+bool isTemporary(const Document& document, const std::string& id) {
+  return std::any_of(document.nodes.begin(), document.nodes.end(),
+                     [&](const HostNode& node) {
+                       return node.isTemporary && node.id == id;
+                     });
+}
+
+// Whether a save writes the connection: both its ends are saved.
+template <class Connection>
+bool isSaved(const Document& document, const Connection& link) {
+  return !isTemporary(document, link.from) && !isTemporary(document, link.to);
 }
 
 int32_t handleOf(const Document& document, const std::string& id) {
@@ -1228,6 +1244,7 @@ bool readConnectEdit(const Json& edit, Document* document, Error* error) {
                 error)) {
     return false;
   }
+  document->isChanged |= isSaved(*document, link);
   const auto known = linkOf(document->audio, link);
   if (known == document->audio.end()) {
     link.edit = LinkEdit::added;
@@ -1246,6 +1263,7 @@ bool readConnectEventsEdit(const Json& edit, Document* document,
                 error)) {
     return false;
   }
+  document->isChanged |= isSaved(*document, link);
   if (linkOf(document->events, link) == document->events.end()) {
     link.edit = LinkEdit::added;
     document->events.push_back(link);
@@ -1255,28 +1273,71 @@ bool readConnectEventsEdit(const Json& edit, Document* document,
 
 bool readDisconnectEdit(const Json& edit, Document* document, Error* error) {
   HostConnection link;
-  return readLink(edit, readConnection, &Document::audio, document, &link,
-                  error) &&
-         eraseLink(&document->audio, link, error);
+  if (!readLink(edit, readConnection, &Document::audio, document, &link,
+                error)) {
+    return false;
+  }
+  document->isChanged |= isSaved(*document, link);
+  return eraseLink(&document->audio, link, error);
 }
 
 bool readDisconnectEventsEdit(const Json& edit, Document* document,
                               Error* error) {
   HostEventConnection link;
-  return readLink(edit, readEventConnection, &Document::events, document,
-                  &link, error) &&
-         eraseLink(&document->events, link, error);
+  if (!readLink(edit, readEventConnection, &Document::events, document, &link,
+                error)) {
+    return false;
+  }
+  document->isChanged |= isSaved(*document, link);
+  return eraseLink(&document->events, link, error);
+}
+
+// Whether a string setting of the node will name the asset `reference`.
+bool namesAsset(const HostNode& node, const std::string& reference) {
+  for (uint32_t slot = 0; slot < node.strings.size(); ++slot) {
+    HostText text = node.strings[slot];
+    for (const auto& string : node.preset.strings) {
+      if (string.first == slot) text = string.second;
+    }
+    for (const HostEditValue& value : node.pending) {
+      if (value.text != nullptr && value.index == slot) text = value.text;
+    }
+    if (text != nullptr && *text == reference) return true;
+  }
+  return false;
+}
+
+// Marks the assets that came with these edits for a temporary node.
+// settleAssets() takes the mark back when a node that is saved names one, too.
+void markAssets(const AudHost* host, const HostNode& node,
+                Document* document) {
+  if (!node.isTemporary) return;
+  for (HostAssetEntry& asset : document->assets) {
+    if (assetOf(host->document.assets, asset.id) == nullptr &&
+        namesAsset(node, kAssetPrefix + asset.id)) {
+      asset.isTemporary = true;
+    }
+  }
 }
 
 bool readCreateEdit(AudHost* host, const Json& edit, Document* document,
                     Error* error) {
   const Json* node = member(edit, "node", Json::Kind::object);
-  if (node == nullptr) {
+  const Json* temporary = edit.find("temporary");
+  if (node == nullptr || (temporary != nullptr && !temporary->isBool())) {
     return error->fail(AUD_ERROR_INVALID_ARGUMENT,
-                       "create needs a node of the document schema");
+                       "create needs a node of the document schema, and "
+                       "temporary is a boolean");
   }
-  return knownKeys(edit, {"op", "node"}, "create", error) &&
-         readNode(host->graph, *node, document, error);
+  if (!knownKeys(edit, {"op", "node", "temporary"}, "create", error) ||
+      !readNode(host->graph, *node, document, error)) {
+    return false;
+  }
+  HostNode& created = document->nodes.back();
+  created.isTemporary = temporary != nullptr && temporary->boolean;
+  document->isChanged |= !created.isTemporary;
+  markAssets(host, created, document);
+  return true;
 }
 
 bool readRemoveEdit(const Json& edit, Document* document, Error* error) {
@@ -1284,6 +1345,7 @@ bool readRemoveEdit(const Json& edit, Document* document, Error* error) {
   const HostNode* node = editedNode(edit, document, error);
   if (node == nullptr) return false;
   const std::string id = node->id;
+  document->isChanged |= !node->isTemporary;
   const auto touches = [&](const auto& link) {
     return endsAt(id, link.from, link.to);
   };
@@ -1374,12 +1436,13 @@ bool readParamEdit(const Json& edit, size_t place, Document* document,
     // What is before the first sample is late, however far.
     set.at = std::max<int64_t>(0, at->integer());
   }
+  document->isChanged |= !node->isTemporary;
   setValue(node, std::move(set));
   return true;
 }
 
-bool readStringEdit(const Json& edit, size_t place, Document* document,
-                    Error* error) {
+bool readStringEdit(const AudHost* host, const Json& edit, size_t place,
+                    Document* document, Error* error) {
   if (!knownKeys(edit, {"op", "node", "key", "value"}, "string", error)) {
     return false;
   }
@@ -1404,23 +1467,10 @@ bool readStringEdit(const Json& edit, size_t place, Document* document,
   set.edit = place;
   set.index = parts.strings[0].first;
   set.text = parts.strings[0].second;
+  document->isChanged |= !node->isTemporary;
   setValue(node, std::move(set));
+  markAssets(host, *node, document);
   return true;
-}
-
-// Whether a string setting of the node will name the asset `reference`.
-bool namesAsset(const HostNode& node, const std::string& reference) {
-  for (uint32_t slot = 0; slot < node.strings.size(); ++slot) {
-    HostText text = node.strings[slot];
-    for (const auto& string : node.preset.strings) {
-      if (string.first == slot) text = string.second;
-    }
-    for (const HostEditValue& value : node.pending) {
-      if (value.text != nullptr && value.index == slot) text = value.text;
-    }
-    if (text != nullptr && *text == reference) return true;
-  }
-  return false;
 }
 
 // Adds an asset, or gives one the document has another path; the nodes that
@@ -1448,7 +1498,9 @@ bool readAssetEdit(AudHost* host, const Json& edit, size_t place,
   if (moved && assetOf(document->movedAssets, asset.id) == nullptr) {
     document->movedAssets.push_back(*known);
   }
+  const bool wasTemporary = known->isTemporary;
   *known = asset;
+  known->isTemporary = wasTemporary;
   if (!moved) return true;
   const std::string reference = kAssetPrefix + asset.id;
   for (HostNode& node : document->nodes) {
@@ -1491,7 +1543,9 @@ bool readEdit(AudHost* host, const Json& edit, size_t place,
     return readDisconnectEventsEdit(edit, document, error);
   }
   if (name == "param") return readParamEdit(edit, place, document, error);
-  if (name == "string") return readStringEdit(edit, place, document, error);
+  if (name == "string") {
+    return readStringEdit(host, edit, place, document, error);
+  }
   if (name == "asset") {
     return readAssetEdit(host, edit, place, document, error);
   }
@@ -1502,29 +1556,58 @@ std::string atEdit(size_t place, const std::string& message) {
   return "edit " + std::to_string(place) + ": " + message;
 }
 
-// Whether the edits between the documents take away the last use of an asset.
-bool losesLastUse(const Document& before, const Document& after,
-                  const std::string& id) {
+// Whether a node of the document names the asset `id`; with `saved` only one
+// that is saved counts.
+bool isUsed(const Document& document, const std::string& id, bool saved) {
   const std::string reference = kAssetPrefix + id;
-  const auto isUsed = [&](const Document& in) {
-    return std::any_of(
-        in.nodes.begin(), in.nodes.end(),
-        [&](const HostNode& node) { return namesAsset(node, reference); });
-  };
-  return isUsed(before) && !isUsed(after);
+  return std::any_of(document.nodes.begin(), document.nodes.end(),
+                     [&](const HostNode& node) {
+                       return !(saved && node.isTemporary) &&
+                              namesAsset(node, reference);
+                     });
 }
 
-// Drops the assets whose last use the edits took away: a document that named
-// a file nobody plays would not load once the file is gone. Once the nodes
-// took their strings: one that refused still names the asset it had.
-void dropUnusedAssets(const Document& before, Document* document) {
+// Whether the edits between the documents take away the last use of an asset.
+// A temporary node does not count as one: the document may hold an asset for
+// a preset to come, and trying it is no reason to lose it.
+bool losesLastUse(const Document& before, const Document& after,
+                  const HostAssetEntry& asset) {
+  return !isUsed(after, asset.id, false) &&
+         (asset.isTemporary || isUsed(before, asset.id, true));
+}
+
+// Finds out whom the assets belong to and drops those whose last use the edits
+// took away: a document that named a file nobody plays would not load once the
+// file is gone. Once the nodes took their strings: one that refused still names
+// the asset it had.
+void settleAssets(const Document& before, Document* document) {
   auto& assets = document->assets;
   assets.erase(std::remove_if(assets.begin(), assets.end(),
                               [&](const HostAssetEntry& asset) {
-                                return losesLastUse(before, *document,
-                                                    asset.id);
+                                return losesLastUse(before, *document, asset);
                               }),
                assets.end());
+  for (HostAssetEntry& asset : assets) {
+    if (isUsed(*document, asset.id, true)) {
+      asset.isTemporary = false;
+    } else if (isUsed(before, asset.id, true)) {
+      asset.isTemporary = true;
+    }
+  }
+}
+
+// Whether a save writes an asset the document had not, or had elsewhere. An edit
+// `asset` alone says nothing: it may name what is there already. An asset that is
+// gone was let go of by a node.
+bool changesAssets(const Document& before, const Document& after) {
+  return std::any_of(
+      after.assets.begin(), after.assets.end(),
+      [&](const HostAssetEntry& asset) {
+        if (asset.isTemporary) return false;
+        const HostAssetEntry* known = assetOf(before.assets, asset.id);
+        return known == nullptr || known->isTemporary ||
+               known->path != asset.path;
+      });
 }
 
 // About how long a text is in a document.
@@ -1555,7 +1638,7 @@ uint64_t writtenBytes(const Document& before, const Document& document) {
     bytes += kLinkBytes + link.from.size() + link.to.size();
   }
   for (const HostAssetEntry& asset : document.assets) {
-    if (losesLastUse(before, document, asset.id)) continue;
+    if (losesLastUse(before, document, asset)) continue;
     bytes += kLinkBytes + asset.id.size() + writtenBytes(asset.path);
   }
   for (const HostNode& node : document.nodes) {
@@ -1750,10 +1833,14 @@ bool plays(const HostNode& node, uint32_t slot, const std::string& reference) {
 
 // Takes back the new path of an asset that a node which still names it
 // refused: the document would say something else than what the node plays, and
-// would not load. The nodes that took the path get the old one again.
+// would not load. The nodes that took the path get the old one again. For an
+// asset of the document a temporary node does not count, as it is not in it.
 void takeBackAsset(AudHost* host, const HostAssetEntry& previous) {
   Document& document = host->document;
   const std::string reference = kAssetPrefix + previous.id;
+  const auto counts = [&](const HostNode& node) {
+    return previous.isTemporary || !node.isTemporary;
+  };
   std::vector<std::pair<HostNode*, uint32_t>> took;
   bool isRefused = false;
   for (HostNode& node : document.nodes) {
@@ -1761,7 +1848,7 @@ void takeBackAsset(AudHost* host, const HostAssetEntry& previous) {
       if (!plays(node, slot, reference)) continue;
       const auto& refused = node.refusedStrings;
       if (std::find(refused.begin(), refused.end(), slot) != refused.end()) {
-        isRefused = true;
+        isRefused = isRefused || counts(node);
       } else {
         took.emplace_back(&node, slot);
       }
@@ -2021,9 +2108,10 @@ bool presetJson(AudHost* host, const HostNode& node, bool withState, Json* out,
   return true;
 }
 
-Json connectionsJson(const Document& document) {
+Json connectionsJson(const Document& document, bool saves) {
   Json connections = Json::ofArray();
   for (const HostConnection& c : document.audio) {
+    if (saves && !isSaved(document, c)) continue;
     Json entry = Json::ofObject();
     entry.set("from", Json::ofString(c.from));
     if (c.fromBus != 0) entry.set("fromBus", Json::ofNumber(c.fromBus));
@@ -2035,9 +2123,10 @@ Json connectionsJson(const Document& document) {
   return connections;
 }
 
-Json eventConnectionsJson(const Document& document) {
+Json eventConnectionsJson(const Document& document, bool saves) {
   Json events = Json::ofArray();
   for (const HostEventConnection& c : document.events) {
+    if (saves && !isSaved(document, c)) continue;
     Json entry = Json::ofObject();
     entry.set("from", Json::ofString(c.from));
     if (c.fromPort != 0) entry.set("fromPort", Json::ofNumber(c.fromPort));
@@ -2065,25 +2154,27 @@ Json transportJson(AudGraph* graph) {
   return transport;
 }
 
-bool documentJson(AudHost* host, bool withState, Json* out, Error* error) {
+// The document to save, with the states of the nodes and without what is
+// temporary, or else all the graph has.
+bool documentJson(AudHost* host, bool saves, Json* out, Error* error) {
   const Document& document = host->document;
   Json root = Json::ofObject();
   root.set("schema", Json::ofNumber(kDocumentSchema));
   if (!document.name.empty()) root.set("name", Json::ofString(document.name));
   root.set("inputChannels", channelsJson(graphBuses(host->graph, true)));
   root.set("outputChannels", channelsJson(graphBuses(host->graph, false)));
-  if (!document.assets.empty()) {
-    Json assets = Json::ofArray();
-    for (const HostAssetEntry& asset : document.assets) {
-      Json entry = Json::ofObject();
-      entry.set("id", Json::ofString(asset.id));
-      entry.set("path", Json::ofString(asset.path));
-      assets.push(std::move(entry));
-    }
-    root.set("assets", std::move(assets));
+  Json assets = Json::ofArray();
+  for (const HostAssetEntry& asset : document.assets) {
+    if (saves && asset.isTemporary) continue;
+    Json entry = Json::ofObject();
+    entry.set("id", Json::ofString(asset.id));
+    entry.set("path", Json::ofString(asset.path));
+    assets.push(std::move(entry));
   }
+  if (!assets.array.empty()) root.set("assets", std::move(assets));
   Json nodes = Json::ofArray();
   for (const HostNode& node : document.nodes) {
+    if (saves && node.isTemporary) continue;
     Json entry = Json::ofObject();
     entry.set("id", Json::ofString(node.id));
     entry.set("type", Json::ofString(node.type));
@@ -2093,13 +2184,13 @@ bool documentJson(AudHost* host, bool withState, Json* out, Error* error) {
       entry.set("delayFrames", Json::ofNumber(node.delayFrames));
     }
     Json preset;
-    if (!presetJson(host, node, withState, &preset, error)) return false;
+    if (!presetJson(host, node, saves, &preset, error)) return false;
     entry.set("preset", std::move(preset));
     nodes.push(std::move(entry));
   }
   root.set("nodes", std::move(nodes));
-  root.set("connections", connectionsJson(document));
-  root.set("eventConnections", eventConnectionsJson(document));
+  root.set("connections", connectionsJson(document, saves));
+  root.set("eventConnections", eventConnectionsJson(document, saves));
   root.set("transport", transportJson(host->graph));
   *out = std::move(root);
   return true;
@@ -2295,6 +2386,7 @@ AUD_EXPORT int32_t aud_host_edit(AudHost* host, const char* json,
   if (host == nullptr) return AUD_ERROR_INVALID_ARGUMENT;
   host->lastError.clear();
   host->refusedEdits.clear();
+  host->document.isChanged = false;
   if (json == nullptr) {
     return refuse(host, AUD_ERROR_INVALID_ARGUMENT, "no list of edits");
   }
@@ -2316,7 +2408,8 @@ AUD_EXPORT int32_t aud_host_edit(AudHost* host, const char* json,
   if (revision != nullptr) *revision = host->revision;
   const bool all = applyPending(host, before, &error);
   host->document.movedAssets.clear();
-  dropUnusedAssets(before, &host->document);
+  settleAssets(before, &host->document);
+  host->document.isChanged |= changesAssets(before, host->document);
   return all ? AUD_OK : refuse(host, error);
 }
 
@@ -2329,6 +2422,11 @@ AUD_EXPORT int32_t aud_host_refused_edits(AudHost* host, uint32_t* edits,
   std::copy_n(refused.begin(), std::min<size_t>(capacity, refused.size()),
               edits);
   return static_cast<int32_t>(refused.size());
+}
+
+AUD_EXPORT int32_t aud_host_changed_document(AudHost* host) {
+  if (host == nullptr) return AUD_ERROR_INVALID_ARGUMENT;
+  return host->document.isChanged ? 1 : 0;
 }
 
 AUD_EXPORT int32_t aud_host_node_types(AudHost* host, char* buffer,
@@ -2371,6 +2469,14 @@ AUD_EXPORT const char* aud_host_node_id(AudHost* host, int32_t node) {
   return nullptr;
 }
 
+AUD_EXPORT int32_t aud_host_is_temporary(AudHost* host, int32_t node) {
+  if (host == nullptr) return AUD_ERROR_INVALID_ARGUMENT;
+  for (const HostNode& entry : host->document.nodes) {
+    if (entry.handle == node) return entry.isTemporary ? 1 : 0;
+  }
+  return AUD_ERROR_NOT_FOUND;
+}
+
 // Reads a preset completely, so that a refused one changes nothing.
 static int32_t readPresetOf(AudHost* host, const char* node_id,
                             const char* json, size_t length, HostNode** node,
@@ -2390,9 +2496,18 @@ static int32_t readPresetOf(AudHost* host, const char* node_id,
     return refuse(host, AUD_ERROR_INVALID_ARGUMENT,
                   "invalid JSON: " + parseError);
   }
+  // What came with a temporary node is not there for the others.
+  std::vector<HostAssetEntry> assets = host->document.assets;
+  if (!(*node)->isTemporary) {
+    assets.erase(std::remove_if(assets.begin(), assets.end(),
+                                [](const HostAssetEntry& asset) {
+                                  return asset.isTemporary;
+                                }),
+                 assets.end());
+  }
   Error error;
-  if (!readPreset(root, (*node)->id, (*node)->type, (*node)->descriptor,
-                  host->document.assets, parts, &error)) {
+  if (!readPreset(root, (*node)->id, (*node)->type, (*node)->descriptor, assets,
+                  parts, &error)) {
     return refuse(host, error);
   }
   return AUD_OK;

@@ -859,6 +859,12 @@ external int aud_host_asset(
   ffi.Pointer<AudHostAsset> out,
 );
 
+/// [control] Whether the last aud_host_edit changed what aud_host_save writes:
+/// 1, or 0 when it was refused as a whole, had no edits or concerned temporary
+/// nodes only.
+@ffi.Native<ffi.Int32 Function(ffi.Pointer<AudHost>)>()
+external int aud_host_changed_document(ffi.Pointer<AudHost> host);
+
 /// [control] Whether aud_host_apply_preset would take the preset for the node
 /// `node_id`: AUD_OK, or what the validation refuses. Changes nothing.
 @ffi.Native<
@@ -891,7 +897,8 @@ external ffi.Pointer<AudHost> aud_host_create(
 
 /// [control] Writes the document like aud_host_save, but compact and without the
 /// state blobs: no node is parked for it, so it can be read while the graph
-/// sounds. It shows what the graph is; only aud_host_save restores it.
+/// sounds. It shows what the graph is, with the temporary nodes among the
+/// others; only aud_host_save restores it.
 @ffi.Native<
   ffi.Int32 Function(
     ffi.Pointer<AudHost>,
@@ -916,7 +923,8 @@ external void aud_host_destroy(ffi.Pointer<AudHost> host);
 /// starts from an empty document with the buses of the graph. Nodes are named
 /// by their document ids, "graph" is the graph itself. The edits:
 ///
-/// {"op": "create", "node": {...}}      a node entry of the document schema
+/// {"op": "create", "node": {...},      a node entry of the document schema;
+/// "temporary": false}                 with true a temporary node, see below
 /// {"op": "remove", "node": "osc"}      with its connections
 /// {"op": "connect", "from": "osc", "fromBus": 0, "to": "graph", "toBus": 0,
 /// "lowLatency": false}
@@ -949,6 +957,12 @@ external void aud_host_destroy(ffi.Pointer<AudHost> host);
 /// It is the revision to wait for in aud_graph_revision; edits that set values
 /// only commit nothing and return the last one. An asset whose last use the
 /// edits take away leaves the document.
+///
+/// A temporary node plays like any other, but no document has it: aud_host_save
+/// leaves it out with its connections and the assets that came with it, and a
+/// preset of another node does not find those either. It is there until it is
+/// removed or another document is loaded, e.g. for a recorder or a preview that
+/// concerns nobody but who edits.
 @ffi.Native<
   ffi.Int32 Function(
     ffi.Pointer<AudHost>,
@@ -993,6 +1007,11 @@ external int aud_host_inspect(
   int length,
   ffi.Pointer<AudHostDocumentInfo> info,
 );
+
+/// [control] Whether an edit created the node with this handle as a temporary
+/// one: 1 or 0, or AUD_ERROR_NOT_FOUND for a handle the document does not know.
+@ffi.Native<ffi.Int32 Function(ffi.Pointer<AudHost>, ffi.Int32)>()
+external int aud_host_is_temporary(ffi.Pointer<AudHost> host, int node);
 
 /// [control] What the last failed call of the host complained about, or an
 /// empty string; valid until the next call.
@@ -1141,7 +1160,8 @@ external int aud_host_render(
 /// AUD_ERROR_BUFFER_TOO_SMALL with the needed length when `capacity` is
 /// smaller than the length plus the terminator. The nodes and connections
 /// are those of the loaded document with the edits of aud_host_edit; edits
-/// made on the graph directly are not part of it.
+/// made on the graph directly are not part of it, and neither are temporary
+/// nodes, their connections and the assets only they name.
 @ffi.Native<
   ffi.Int32 Function(
     ffi.Pointer<AudHost>,

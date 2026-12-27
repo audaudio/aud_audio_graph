@@ -136,7 +136,8 @@ class AudHost {
   void loadDocument(AudGraphDocument document) => load(document.toJsonText());
 
   /// The loaded document with the current state - parameters, strings,
-  /// state blobs, assets - as JSON text.
+  /// state blobs, assets - as JSON text; without the nodes that are
+  /// [isTemporary].
   String save() => _text(
     (buffer, capacity, size) =>
         bindings.aud_host_save(_pointer, buffer, capacity, size),
@@ -147,7 +148,8 @@ class AudHost {
   AudGraphDocument saveDocument() => AudGraphDocument.parse(save());
 
   /// The loaded document as it is now, without the state blobs of the nodes:
-  /// reading it parks no node, so it can be done while the graph sounds.
+  /// reading it parks no node, so it can be done while the graph sounds. It
+  /// has all nodes, also those that are [isTemporary].
   AudGraphDocument describe() => AudGraphDocument.parse(
     _text(
       (buffer, capacity, size) =>
@@ -217,6 +219,11 @@ class AudHost {
     final id = bindings.aud_host_node_id(_pointer, handle);
     return id == nullptr ? null : id.cast<Utf8>().toDartString();
   }
+
+  /// Whether an edit created the node [id] as a temporary one: it plays like any
+  /// other, but [save] leaves it out with its connections and its files.
+  bool isTemporary(String id) =>
+      bindings.aud_host_is_temporary(_pointer, nodeHandle(id) ?? 0) == 1;
 
   /// Applies [preset] to the node [nodeId] in the order strings, state,
   /// parameters. A preset the validation refuses changes nothing; a part

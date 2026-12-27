@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.5.0 - 2026-12-27
+
+### Added
+
+- Add temporary nodes no document has
+
 ## 1.4.0 - 2026-12-26
 
 ### Changed

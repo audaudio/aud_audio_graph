@@ -60,8 +60,8 @@ void main() {
       }
     }
 
-    Future<void> openWith({int params = 0}) async {
-      peer = AudHostPeer(params: params);
+    Future<void> openWith({int params = 0, bool isOld = false}) async {
+      peer = AudHostPeer(params: params, isOld: isOld);
       addTearDown(peer.dispose);
       final opening = AudRemoteGraph.open(peer.link);
       peer.step();
@@ -244,6 +244,78 @@ void main() {
       expect(graph.connections, isEmpty);
       expect(graph.nodes, [again]);
       expect(errors, isEmpty);
+    });
+
+    group('a temporary node', () {
+      AudNode tap() =>
+          graph.createNode(AudTap.typeId, name: 'tap', isTemporary: true);
+
+      test('plays, but no document has it', () async {
+        final a = osc('a');
+        graph.transaction((tx) => tx.connect(a, graph.io));
+        await settle();
+        final saved = peer.host.save();
+        final node = tap();
+        expect(graph.isTemporary(node), isTrue);
+        expect(graph.isTemporary(a), isFalse);
+        graph.transaction(
+          (tx) => tx
+            ..connect(a, node)
+            ..connect(node, graph.io)
+            ..connectEvents(graph.io, a),
+        );
+        graph.setParam(node, AudTap.interval, 0.5);
+        await settle();
+        expect(peer.host.nodeIds, ['a', 'tap']);
+        expect(peer.host.isTemporary('tap'), isTrue);
+        final document = peer.host.saveDocument();
+        expect(document.nodes.single.id, 'a');
+        expect(document.connections, hasLength(1));
+        final here = graph.toDocument();
+        expect(here.nodes.single.id, 'a');
+        expect(here.connections, document.connections);
+        expect(here.eventConnections, document.eventConnections);
+        expect(graph.nodes, [a, node]);
+        // It stays what it is when somebody else changes the graph.
+        peer.sendDocument();
+        await turn();
+        expect(graph.nodes, [a, node]);
+        expect(graph.isTemporary(node), isTrue);
+        graph.transaction(
+          (tx) => tx
+            ..remove(node)
+            ..disconnectEvents(graph.io, a),
+        );
+        await settle();
+        expect(graph.isTemporary(node), isFalse);
+        expect(peer.host.save(), saved);
+        expect(errors, isEmpty);
+      });
+
+      test('of another editor is one here, too', () async {
+        peer.host.edit([
+          {
+            'op': 'create',
+            'node': {'id': 'preview', 'type': 'aud.graph.oscillator'},
+            'temporary': true,
+          },
+        ]);
+        peer.sendDocument();
+        await turn();
+        expect(graph.isTemporary(graph.nodeNamed('preview')!), isTrue);
+        expect(graph.toDocument().nodes, isEmpty);
+      });
+
+      test('is any other for an instance of an older version', () async {
+        await openWith(isOld: true);
+        final node = tap();
+        graph.transaction((tx) => tx.connect(node, graph.io));
+        await settle();
+        expect(graph.isTemporary(node), isFalse);
+        expect(peer.host.saveDocument().nodes.single.id, 'tap');
+        expect(graph.toDocument().nodes.single.id, 'tap');
+        expect(errors, isEmpty);
+      });
     });
 
     test('takes no node of somebody else for one that waits', () async {
@@ -623,6 +695,78 @@ void main() {
       expect(graph.toDocument().nodes.last.preset!.strings, {
         'file': 'asset:piano',
       });
+    });
+
+    test('keeps the files of temporary nodes out of its document', () async {
+      answers.add({
+        'kind': 'document',
+        'revision': 2,
+        'document': graph.toDocument().toJson(),
+        'temporary': const <String>[],
+      });
+      await turn();
+      AudNode create(String id, {required bool isTemporary}) {
+        graph.addAsset(AudGraphAsset(id: id, path: '$id.sfz'));
+        return graph.createNode(
+          'aud.test.sampler',
+          preset: AudNodePreset(
+            typeId: 'aud.test.sampler',
+            strings: {'file': 'asset:$id'},
+          ),
+          isTemporary: isTemporary,
+        );
+      }
+
+      Iterable<String> files() =>
+          graph.toDocument().assets.map((asset) => asset.id);
+      final organ = create('organ', isTemporary: true);
+      final harp = create('harp', isTemporary: false);
+      expect(files(), ['piano', 'harp']);
+      // One of the document stays there, also when it is only tried.
+      graph.setString(organ, 'file', 'asset:piano');
+      expect(files(), ['piano', 'harp']);
+      // A file both name is one of the document.
+      graph.setString(harp, 'file', 'asset:organ');
+      expect(files(), ['piano', 'organ', 'harp']);
+      graph.setString(harp, 'file', 'asset:harp');
+      // Nothing is left of the node, also if the instance told of it before.
+      graph.setString(organ, 'file', 'asset:organ');
+      graph.transaction((tx) => tx.connect(organ, graph.io));
+      Map<String, Object?> node(String id, String file) => {
+        'id': id,
+        'type': 'aud.test.sampler',
+        'preset': {
+          'schema': 1,
+          'type': 'aud.test.sampler',
+          'strings': {'file': 'asset:$file'},
+        },
+      };
+      Future<void> tell(List<String> names, List<String> temporary) async {
+        answers.add({
+          'kind': 'document',
+          'revision': 3,
+          'document': {
+            'schema': 1,
+            'inputChannels': [2],
+            'assets': [
+              for (final name in names) {'id': name, 'path': '$name.sfz'},
+            ],
+            'nodes': [for (final name in names) node('n-$name', name)],
+          },
+          'temporary': [for (final name in temporary) 'n-$name'],
+        });
+        await turn();
+      }
+
+      // That of another editor is none of the document either, until a node
+      // that is saved has it.
+      await tell(['piano', 'viola', 'organ'], ['viola', 'organ']);
+      graph.transaction((tx) => tx.remove(organ));
+      expect(files(), isNot(contains('viola')));
+      expect(files(), isNot(contains('organ')));
+      await tell(['piano', 'viola'], []);
+      expect(files(), contains('viola'));
+      expect(files(), isNot(contains('organ')));
     });
 
     test('prefers a file of the app to one of the document', () async {
