@@ -7,6 +7,10 @@
 - Play every event input of a node of a remote graph, at a time and under an id
 - Take back a range of events with aud_graph_cancel_ids
 
+### Changed
+
+- Play every input of a node from another process
+
 ### Fixed
 
 - Count a note once in both kinds of MIDI, so that none stays open
