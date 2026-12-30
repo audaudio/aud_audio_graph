@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.6.0 - 2026-12-30
 
 ### Added
 
@@ -12,7 +12,7 @@
 
 - Close the notes of an event source at its input alone
 - End the notes of an input whose connection is removed: a note that came over
-  an event connection no longer outlives it
+an event connection no longer outlives it
 
 ### Fixed
 
