@@ -53,13 +53,30 @@ found in the LICENSE file in the root of this package.
 - A program that is replaced before the audio thread saw it hands its removed
   connections on to the next one
 
-## A fault on the way
+## Faults on the way
 
 - A removed node hands on the note offs it gets while it goes. When it was
   created after the node it played, it ran behind that node in the block, and
   the note offs were lost: the notes sounded until the next stop
-- The compiler puts such a node in front of its target again, unless a new
-  connection has made a circle of it
+- The compiler puts such a node in front of its target again. Where a new
+  connection made a circle of it, the route is given up and its notes end like
+  those of a removed connection
+- A note that began in MIDI 2.0 and ended in MIDI 1.0 stayed in the tracker of
+  its node until the next stop, and 256 of them left no room for others. The
+  tracker counts a note once now, whatever the kind
+
+## The same from another process
+
+- `AudRemoteGraph.sendMidi` played the first input of a node, at once. It takes
+  an input, a sample position and an id now; `cancel` takes back what waits and
+  `closeNotes` ends what sounds at an input
+- The instance says that it can. Before one that cannot, a call that needs it
+  throws and sends nothing
+- `aud_graph_cancel` missed an event that came with it in one block and was due
+  in that block: it never waited in the scheduler. It takes it out of the block
+  now
+- `aud_graph_cancel_ids` takes back a range of ids at once: who keeps a range to
+  itself takes back all it sent and nothing of others
 
 ## Result
 

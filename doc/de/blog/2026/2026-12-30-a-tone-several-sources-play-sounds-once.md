@@ -56,14 +56,32 @@ found in the LICENSE file in the root of this package.
 - Ein Programm, das ersetzt wird, bevor der Audio-Thread es sah, gibt seine
   entfernten Verbindungen an das nächste weiter
 
-## Ein Fehler am Weg
+## Fehler am Weg
 
 - Ein entfernter Knoten gibt die Note-offs weiter, die er bekommt, während er
   geht. War er nach dem Knoten angelegt worden, den er spielte, lief er im Block
   hinter ihm, und die Note-offs gingen verloren: Die Noten klangen bis zum
   nächsten Stopp
-- Der Compiler stellt einen solchen Knoten wieder vor sein Ziel, außer eine neue
-  Verbindung hat einen Kreis daraus gemacht
+- Der Compiler stellt einen solchen Knoten wieder vor sein Ziel. Hat eine neue
+  Verbindung einen Kreis daraus gemacht, wird die Route aufgegeben, und ihre
+  Noten enden wie die einer entfernten Verbindung
+- Eine Note, die in MIDI 2.0 begann und in MIDI 1.0 endete, blieb bis zum
+  nächsten Stopp im Tracker ihres Knotens, und 256 davon ließen anderen keinen
+  Platz. Der Tracker zählt eine Note jetzt einmal, gleich in welcher Art
+
+## Dasselbe aus einem anderen Prozess
+
+- `AudRemoteGraph.sendMidi` spielte den ersten Eingang eines Knotens, sofort.
+  Jetzt nimmt es einen Eingang, eine Sample-Position und eine Id; `cancel` nimmt
+  zurück, was wartet, und `closeNotes` beendet, was an einem Eingang klingt
+- Die Instanz sagt, dass sie es kann. Vor einer, die es nicht kann, wirft ein
+  Aufruf, der es braucht, und sendet nichts
+- `aud_graph_cancel` verfehlte ein Event, das im selben Block mit ihm kam und in
+  diesem Block fällig war: Es wartete nie im Scheduler. Jetzt nimmt es das Event
+  aus dem Block
+- `aud_graph_cancel_ids` nimmt einen Bereich von Ids auf einmal zurück: Wer
+  einen Bereich für sich behält, nimmt alles zurück, was er vorausgeschickt hat,
+  und nichts von anderen
 
 ## Ergebnis
 

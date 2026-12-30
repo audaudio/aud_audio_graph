@@ -139,7 +139,7 @@ Die Engine hinter `src/aud_audio_graph.h`, gebaut auf den Verträgen von
   mit festen Kapazitäten, die ablehnen statt zu verwerfen, ein Budget pro
   Block, ein zeitgeordneter Scheduler mit 10 s Vorausschau für Events in
   Sample-, Host- oder Beat-Zeit, die Vorab-Zustellung um die Pfadlatenz,
-  der Abbruch nach ID oder Node, späte Events am Blockanfang gespielt oder
+  der Abbruch nach ID, ID-Bereich oder Node, späte Events am Blockanfang gespielt oder
   verworfen, die Events eines Offsets in der Reihenfolge, in der sie
   kamen - Note-Offs zuerst, Note-Ons zuletzt -, auch die eines
   Render-Requests (Ticket 37), klingende Noten je Event-Eingang geführt und
@@ -230,8 +230,8 @@ Ziel, etwa einen Sampler, und ein Ton, den mehrere von ihnen spielen, klingt
 einmal. Jede Quelle spielt einen eigenen Event-Eingang, `in1` bis `in64`; der
 Knoten hat einen Event-Ausgang und kein Audio.
 
-- Von einem Ton - Gruppe, Kanal und Taste - geht das erste Note-on hinaus und
-  das letzte Note-off. Dazwischen schlägt das Note-on einer anderen Quelle den
+- Von einem Ton - Gruppe, Kanal und Taste, in beiden Arten von MIDI - geht das
+  erste Note-on hinaus und das letzte Note-off. Dazwischen schlägt das Note-on einer anderen Quelle den
   Ton neu an, ein Note-off und das Note-on am selben Sample, oder es entfällt:
   `retrigger` ist eine Maske der MIDI-Kanäle, die neu anschlagen, ab Werk alle.
 - Ein Eingang hält einen Ton oder nicht: Zwei Note-ons eines Eingangs enden mit
@@ -485,8 +485,23 @@ Busse und Bereiche, bevor er sendet. Was die andere Seite ablehnt, wird
 zurückgenommen; die Änderungen dahinter bleiben. Als Zeit kennt er nur die
 Sample-Position des anderen Graphen. Einen Fehler, den erst das Übersetzen
 findet, etwa einen Kreis, liefert `adopted`; `AudGraph` wirft ihn aus
-`transaction`. `sendMidi` spielt eine MIDI-Nachricht auf einem Knoten allein; die
-andere Seite beendet gehaltene Noten, wenn die Verbindung schließt.
+`transaction`.
+
+`sendMidi` spielt eine MIDI-Nachricht auf einem Knoten allein: an dem
+Event-Eingang, der Sample-Position und unter der Id, die es nennt, oder am ersten
+Eingang im nächsten Block. `cancel` nimmt zurück, was wartet, `closeNotes`
+beendet, was an einem Eingang klingt. Schließt die Verbindung, beendet die andere
+Seite gehaltene Noten, jede an ihrem Eingang, und was vorausgeschickt war, klingt
+nicht mehr:
+
+```dart
+final merge = graph.createNode(AudNoteMerge.typeId, name: 'merge');
+// ... connected to an instrument and adopted
+graph.sendMidi(merge, [0x90, 60, 100], port: 3, at: AudTimestamp.sample(96000), id: 7);
+graph.cancel(id: 7);                                    // it never sounds
+graph.closeNotes(merge, port: 3);                       // the other inputs go on
+print(graph.playsInputs);                               // false with an older version there
+```
 
 Einen Knoten, den der Editor nur für sich braucht, legt er mit `isTemporary` an.
 Kein Dokument enthält ihn, weder das, das die andere Seite speichert, noch

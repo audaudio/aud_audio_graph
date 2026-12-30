@@ -9,6 +9,7 @@ import 'dart:math';
 
 import 'package:aud_audio_core/aud_audio_core.dart';
 import 'package:aud_audio_graph/aud_audio_graph_ffi.dart';
+import 'package:aud_midi_standard/aud_midi_standard.dart';
 import 'package:test/test.dart';
 
 import 'helpers/aud_graph_client_suite.dart';
@@ -60,8 +61,16 @@ void main() {
       }
     }
 
-    Future<void> openWith({int params = 0, bool isOld = false}) async {
-      peer = AudHostPeer(params: params, isOld: isOld);
+    Future<void> openWith({
+      int params = 0,
+      bool isOld = false,
+      bool playsInputs = true,
+    }) async {
+      peer = AudHostPeer(
+        params: params,
+        isOld: isOld,
+        playsInputs: playsInputs,
+      );
       addTearDown(peer.dispose);
       final opening = AudRemoteGraph.open(peer.link);
       peer.step();
@@ -552,6 +561,173 @@ void main() {
         () => graph.sendMidi(map, const [0x90, 60, 100]),
         throwsCode('AUD_ERROR_NOT_FOUND'),
       );
+    });
+
+    group('the inputs of a node', () {
+      late AudNode merge;
+
+      // A merge that hands on what its inputs play, out of the graph.
+      Future<void> openMerge({bool playsInputs = true}) async {
+        await openWith(playsInputs: playsInputs);
+        merge = graph.createNode(AudNoteMerge.typeId, name: 'merge');
+        graph.transaction((tx) => tx.connectEvents(merge, graph.io));
+        await settle();
+      }
+
+      AudEvent midi(List<int> bytes) =>
+          AudUmpEvent.fromMessage(MidiByteParser().add(bytes).single.message)
+              .single;
+
+      // What the merge handed on, with the frames from [start] on.
+      List<(int, AudEvent)> played(int start) => [
+        for (final (frame, event) in peer.played)
+          (frame - start, AudUmpEvent((event as AudUmpEvent).packet)),
+      ];
+
+      test('play at the time that is named', () async {
+        await openMerge();
+        expect(graph.playsInputs, isTrue);
+        final start = peer.graph.samplePosition;
+        graph
+          ..sendMidi(
+            merge,
+            const [0x90, 60, 100],
+            port: 3,
+            at: AudTimestamp.sample(start + 300),
+          )
+          ..sendMidi(
+            merge,
+            const [0x90, 62, 100],
+            port: 63,
+            at: AudTimestamp.sample(start + 40),
+          )
+          ..sendMidi(merge, const [0x90, 64, 100]);
+        await settle();
+        expect(played(start), [
+          (0, midi(const [0x90, 64, 100])),
+          (40, midi(const [0x90, 62, 100])),
+          (300, midi(const [0x90, 60, 100])),
+        ]);
+        expect(peer.heard.sublist(peer.heard.length - 3), [
+          for (final fields in [
+            {
+              'bytes': [0x90, 60, 100],
+              'port': 3,
+              'at': start + 300,
+            },
+            {
+              'bytes': [0x90, 62, 100],
+              'port': 63,
+              'at': start + 40,
+            },
+            {
+              'bytes': [0x90, 64, 100],
+            },
+          ])
+            {'kind': 'midi', 'id': anything, 'node': 'merge', ...fields},
+        ]);
+        expect(errors, isEmpty);
+      });
+
+      test('take back what waits', () async {
+        await openMerge();
+        final late = AudTimestamp.sample(peer.graph.samplePosition + 800);
+        graph
+          ..sendMidi(merge, const [0x90, 60, 100], at: late, id: 5)
+          ..sendMidi(merge, const [0x90, 61, 100], at: late, id: 6)
+          ..sendMidi(merge, const [0x90, 62, 100], port: 1, at: late, id: 7)
+          ..cancel(id: 5)
+          ..cancel(node: merge, id: 6);
+        await settle();
+        expect(played(late.value - 800), [
+          (800, midi(const [0x90, 62, 100])),
+        ]);
+        final later = AudTimestamp.sample(peer.graph.samplePosition + 500);
+        graph
+          ..sendMidi(merge, const [0x90, 63, 100], at: later)
+          ..cancel(node: merge);
+        await settle();
+        expect(peer.played, hasLength(1));
+        expect(() => graph.cancel(), throwsArgumentError);
+        expect(errors, isEmpty);
+      });
+
+      test('close one by one', () async {
+        await openMerge();
+        graph
+          ..sendMidi(merge, const [0x90, 60, 100])
+          ..sendMidi(merge, const [0x90, 62, 100], port: 3);
+        await settle();
+        peer.played.clear();
+        graph.closeNotes(merge, port: 3);
+        await settle();
+        expect(played(0).single.$2, midi(const [0x80, 62, 64]));
+        graph.closeNotes(merge);
+        await settle();
+        expect(played(0).last.$2, midi(const [0x80, 60, 64]));
+        expect(errors, isEmpty);
+      });
+
+      test('are checked before anything is sent', () async {
+        await openMerge();
+        final sent = peer.heard.length;
+        const note = [0x90, 60, 100];
+        for (final port in const [-1, 64]) {
+          expect(
+            () => graph.sendMidi(merge, note, port: port),
+            throwsCode('AUD_ERROR_INVALID_ARGUMENT', 'input $port'),
+          );
+          expect(
+            () => graph.closeNotes(merge, port: port),
+            throwsCode('AUD_ERROR_INVALID_ARGUMENT'),
+          );
+        }
+        expect(
+          () => graph.sendMidi(merge, note, at: AudTimestamp.beat(1)),
+          throwsArgumentError,
+        );
+        for (final id in const [-1, 0x1000000]) {
+          expect(() => graph.sendMidi(merge, note, id: id), throwsRangeError);
+          expect(() => graph.cancel(id: id), throwsRangeError);
+        }
+        final waits = graph.createNode(AudNoteMerge.typeId);
+        expect(() => graph.closeNotes(waits), throwsCode('AUD_ERROR_STATE'));
+        expect(() => graph.cancel(node: waits), throwsCode('AUD_ERROR_STATE'));
+        await settle();
+        expect(peer.heard.length, sent);
+      });
+
+      test('are no more than the first one for an older instance', () async {
+        await openMerge(playsInputs: false);
+        expect(graph.playsInputs, isFalse);
+        final sent = peer.heard.length;
+        const note = [0x90, 60, 100];
+        for (final call in <void Function()>[
+          () => graph.sendMidi(merge, note, port: 1),
+          () => graph.sendMidi(merge, note, at: const AudTimestamp.sample(9)),
+          () => graph.sendMidi(merge, note, id: 1),
+          () => graph.cancel(node: merge),
+          () => graph.closeNotes(merge),
+        ]) {
+          expect(call, throwsCode('AUD_ERROR_UNSUPPORTED'));
+        }
+        await settle();
+        expect(peer.heard.length, sent);
+        graph.sendMidi(merge, note);
+        await settle();
+        expect(played(0).single.$2, midi(note));
+      });
+
+      test('refuse what the instance refuses', () async {
+        await openMerge();
+        graph.sendMidi(merge, const [
+          0x90,
+          60,
+          100,
+        ], at: const AudTimestamp.sample(1 << 40));
+        await settle();
+        expect(errors, [isError('AUD_ERROR_LOOKAHEAD')]);
+      });
     });
 
     test('fails what is awaited when the link closes', () async {

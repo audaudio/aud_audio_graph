@@ -130,13 +130,13 @@ The engine behind `src/aud_audio_graph.h`, built on the contracts of
   adopts it at the next block start and acknowledges the revision. Removed
   connections fade out over 5 ms, new ones fade in, removed nodes render
   their tail (at most 10 s) before they are freed. A removed event
-  connection ends the notes at the input it led to; that of a removed node
-  stays until the node has handed on its note offs.
+  connection ends the notes at the input of the node it led to; that of a removed
+  node stays until the node has handed on its note offs.
 - The realtime contract (interop-002): a parameter queue and an event queue
   with fixed capacities that refuse instead of dropping, a per-block budget,
   a time-ordered scheduler with a 10 s lookahead for events in sample, host
-  or beat time, pre-delivery by the path latency, cancellation by id or
-  node, late events played at the block start or dropped, the events of
+  or beat time, pre-delivery by the path latency, cancellation by id,
+  range of ids or node, late events played at the block start or dropped, the events of
   one offset in the order they came - note offs first, note ons last -,
   those of one render request too (ticket 37), running notes kept per event
   input and closed on retirement, stop and reset, or for one input by
@@ -220,8 +220,8 @@ target, a sampler for example, so that a tone several of them play sounds once.
 Each source plays an event input of its own, `in1` to `in64`; the node has one
 event output and no audio.
 
-- Of a tone - a group, a channel and a key - the first note on leaves and the
-  last note off. In between, a note on of another source strikes the tone again,
+- Of a tone - a group, a channel and a key, in either kind of MIDI - the first
+  note on leaves and the last note off. In between, a note on of another source strikes the tone again,
   a note off and the note on at the same sample, or is dropped: `retrigger` is a
   mask of the MIDI channels that strike again, all by default.
 - An input holds a tone or does not: two note ons of one input end with one note
@@ -460,9 +460,22 @@ The remote graph answers from its copy of the document and checks types, buses
 and ranges before it sends. What the other side refuses is taken back; the edits
 behind it stay. It knows sample positions of the other graph as times, no other
 clock. An error that only the compiler finds, such as a cycle, arrives with
-`adopted`, while `AudGraph` throws it from `transaction`. `sendMidi` plays a
-MIDI message on one node alone; the other side ends the held notes when the link
-closes.
+`adopted`, while `AudGraph` throws it from `transaction`.
+
+`sendMidi` plays a MIDI message on one node alone: on the event input, at the
+sample position and under the id it names, or on the first input in the next
+block. `cancel` takes back what waits, `closeNotes` ends what sounds at an input.
+When the link closes, the other side ends the held notes, each at its input, and
+what was sent ahead does not sound:
+
+```dart
+final merge = graph.createNode(AudNoteMerge.typeId, name: 'merge');
+// ... connected to an instrument and adopted
+graph.sendMidi(merge, [0x90, 60, 100], port: 3, at: AudTimestamp.sample(96000), id: 7);
+graph.cancel(id: 7);                                    // it never sounds
+graph.closeNotes(merge, port: 3);                       // the other inputs go on
+print(graph.playsInputs);                               // false with an older version there
+```
 
 A node the editor needs only for itself is created with `isTemporary`. No
 document has it, neither the one the other side saves nor `toDocument`, and the
