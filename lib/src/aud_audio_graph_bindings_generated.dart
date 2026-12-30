@@ -71,10 +71,11 @@ external int aud_event_source_push(
 
 /// [any thread] Raises release: before the next drain the queue empties
 /// (note offs and controllers at offset 0, note ons dropped and counted)
-/// and the target's notes close (note offs, then CC64 = 0 and CC66 = 0 on
-/// every group and channel the source delivered a sustain or soft pedal
-/// on). A queue that does not fit into one block's event table empties
-/// over the blocks it takes; the notes close once it is empty. Idempotent.
+/// and the notes of the source's event input close (note offs, then CC64 = 0
+/// and CC66 = 0 on every group and channel the source delivered a sustain or
+/// soft pedal on); the notes of the target's other inputs go on. A queue that
+/// does not fit into one block's event table empties over the blocks it takes;
+/// the notes close once it is empty. Idempotent.
 @ffi.Native<ffi.Void Function(ffi.Pointer<AudEventSource>)>()
 external void aud_event_source_release(ffi.Pointer<AudEventSource> source);
 
@@ -1267,6 +1268,8 @@ const int AUD_GRAPH_NODE = 0;
 
 const String AUD_GRAPH_NOTE_MAP_TYPE_ID = 'aud.graph.note_map';
 
+const String AUD_GRAPH_NOTE_MERGE_TYPE_ID = 'aud.graph.note_merge';
+
 const String AUD_GRAPH_OSCILLATOR_TYPE_ID = 'aud.graph.oscillator';
 
 const String AUD_GRAPH_PAN_TYPE_ID = 'aud.graph.pan';
@@ -1316,6 +1319,12 @@ const int AUD_NOTE_MAP_PARAM_HIGH_KEY = 2;
 const int AUD_NOTE_MAP_PARAM_LOW_KEY = 1;
 
 const int AUD_NOTE_MAP_PARAM_SHIFT = 3;
+
+const int AUD_NOTE_MERGE_NUM_INPUTS = 64;
+
+const int AUD_NOTE_MERGE_NUM_PARAMS = 1;
+
+const int AUD_NOTE_MERGE_PARAM_RETRIGGER = 0;
 
 const int AUD_NOTIFY_DIAGNOSTIC = 4;
 

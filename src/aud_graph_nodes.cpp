@@ -8,9 +8,10 @@
 // oscillator that plays notes, a mixer with a gain per input, a
 // state-variable filter, a tap that shows its signal to the control thread
 // (aud_graph_tap.hpp), a pan, since ticket 37 a channel split that hands
-// each MIDI channel to an event output of its own, and a note map that filters
-// and shifts notes (aud_graph_note_map.hpp). They are ordinary ABI
-// nodes on AudNodeBase of aud_audio_core, registered through the host api
+// each MIDI channel to an event output of its own, a note map that filters
+// and shifts notes (aud_graph_note_map.hpp), and a note merge that plays the
+// notes of several sources as one (aud_graph_note_merge.hpp). They are ordinary
+// ABI nodes on AudNodeBase of aud_audio_core, registered through the host api
 // like the nodes of any DSP package, so they exercise the contract the
 // packages build on.
 
@@ -20,6 +21,7 @@
 
 #include "aud_graph_internal.hpp"
 #include "aud_graph_note_map.hpp"
+#include "aud_graph_note_merge.hpp"
 #include "aud_graph_tap.hpp"
 #include "aud_node_base.hpp"
 #include "aud_ump.h"
@@ -723,6 +725,119 @@ const AudNodeDescriptor kNoteMapDescriptor = {
     &kNoteMapVTable,
 };
 
+// ............................................................................
+// aud.graph.note_merge: see aud_graph_note_merge.hpp.
+
+#define AUD_NOTE_MERGE_INPUT(id, name)         \
+  {sizeof(AudEventPortDescriptor), id, name,   \
+   AUD_EVENT_PORT_MIDI | AUD_EVENT_PORT_CONTROL, 0}
+
+const AudEventPortDescriptor kNoteMergeEventInputs[] = {
+    AUD_NOTE_MERGE_INPUT("in1", "Input 1"),
+    AUD_NOTE_MERGE_INPUT("in2", "Input 2"),
+    AUD_NOTE_MERGE_INPUT("in3", "Input 3"),
+    AUD_NOTE_MERGE_INPUT("in4", "Input 4"),
+    AUD_NOTE_MERGE_INPUT("in5", "Input 5"),
+    AUD_NOTE_MERGE_INPUT("in6", "Input 6"),
+    AUD_NOTE_MERGE_INPUT("in7", "Input 7"),
+    AUD_NOTE_MERGE_INPUT("in8", "Input 8"),
+    AUD_NOTE_MERGE_INPUT("in9", "Input 9"),
+    AUD_NOTE_MERGE_INPUT("in10", "Input 10"),
+    AUD_NOTE_MERGE_INPUT("in11", "Input 11"),
+    AUD_NOTE_MERGE_INPUT("in12", "Input 12"),
+    AUD_NOTE_MERGE_INPUT("in13", "Input 13"),
+    AUD_NOTE_MERGE_INPUT("in14", "Input 14"),
+    AUD_NOTE_MERGE_INPUT("in15", "Input 15"),
+    AUD_NOTE_MERGE_INPUT("in16", "Input 16"),
+    AUD_NOTE_MERGE_INPUT("in17", "Input 17"),
+    AUD_NOTE_MERGE_INPUT("in18", "Input 18"),
+    AUD_NOTE_MERGE_INPUT("in19", "Input 19"),
+    AUD_NOTE_MERGE_INPUT("in20", "Input 20"),
+    AUD_NOTE_MERGE_INPUT("in21", "Input 21"),
+    AUD_NOTE_MERGE_INPUT("in22", "Input 22"),
+    AUD_NOTE_MERGE_INPUT("in23", "Input 23"),
+    AUD_NOTE_MERGE_INPUT("in24", "Input 24"),
+    AUD_NOTE_MERGE_INPUT("in25", "Input 25"),
+    AUD_NOTE_MERGE_INPUT("in26", "Input 26"),
+    AUD_NOTE_MERGE_INPUT("in27", "Input 27"),
+    AUD_NOTE_MERGE_INPUT("in28", "Input 28"),
+    AUD_NOTE_MERGE_INPUT("in29", "Input 29"),
+    AUD_NOTE_MERGE_INPUT("in30", "Input 30"),
+    AUD_NOTE_MERGE_INPUT("in31", "Input 31"),
+    AUD_NOTE_MERGE_INPUT("in32", "Input 32"),
+    AUD_NOTE_MERGE_INPUT("in33", "Input 33"),
+    AUD_NOTE_MERGE_INPUT("in34", "Input 34"),
+    AUD_NOTE_MERGE_INPUT("in35", "Input 35"),
+    AUD_NOTE_MERGE_INPUT("in36", "Input 36"),
+    AUD_NOTE_MERGE_INPUT("in37", "Input 37"),
+    AUD_NOTE_MERGE_INPUT("in38", "Input 38"),
+    AUD_NOTE_MERGE_INPUT("in39", "Input 39"),
+    AUD_NOTE_MERGE_INPUT("in40", "Input 40"),
+    AUD_NOTE_MERGE_INPUT("in41", "Input 41"),
+    AUD_NOTE_MERGE_INPUT("in42", "Input 42"),
+    AUD_NOTE_MERGE_INPUT("in43", "Input 43"),
+    AUD_NOTE_MERGE_INPUT("in44", "Input 44"),
+    AUD_NOTE_MERGE_INPUT("in45", "Input 45"),
+    AUD_NOTE_MERGE_INPUT("in46", "Input 46"),
+    AUD_NOTE_MERGE_INPUT("in47", "Input 47"),
+    AUD_NOTE_MERGE_INPUT("in48", "Input 48"),
+    AUD_NOTE_MERGE_INPUT("in49", "Input 49"),
+    AUD_NOTE_MERGE_INPUT("in50", "Input 50"),
+    AUD_NOTE_MERGE_INPUT("in51", "Input 51"),
+    AUD_NOTE_MERGE_INPUT("in52", "Input 52"),
+    AUD_NOTE_MERGE_INPUT("in53", "Input 53"),
+    AUD_NOTE_MERGE_INPUT("in54", "Input 54"),
+    AUD_NOTE_MERGE_INPUT("in55", "Input 55"),
+    AUD_NOTE_MERGE_INPUT("in56", "Input 56"),
+    AUD_NOTE_MERGE_INPUT("in57", "Input 57"),
+    AUD_NOTE_MERGE_INPUT("in58", "Input 58"),
+    AUD_NOTE_MERGE_INPUT("in59", "Input 59"),
+    AUD_NOTE_MERGE_INPUT("in60", "Input 60"),
+    AUD_NOTE_MERGE_INPUT("in61", "Input 61"),
+    AUD_NOTE_MERGE_INPUT("in62", "Input 62"),
+    AUD_NOTE_MERGE_INPUT("in63", "Input 63"),
+    AUD_NOTE_MERGE_INPUT("in64", "Input 64"),
+};
+
+const AudEventPortDescriptor kNoteMergeEventOutputs[] = {
+    {sizeof(AudEventPortDescriptor), "out", "Output",
+     AUD_EVENT_PORT_MIDI | AUD_EVENT_PORT_CONTROL, 0},
+};
+
+const AudParamDescriptor kNoteMergeParams[] = {
+    {sizeof(AudParamDescriptor), "retrigger", "Retrigger", "", 0.0f,
+     kRetriggerEveryChannel, kRetriggerEveryChannel, AUD_PARAM_STEPPED, 65536,
+     0},
+};
+
+const AudNodeVTable kNoteMergeVTable = AudNodeVTableFor<NoteMerge>::vtable();
+
+const AudNodeDescriptor kNoteMergeDescriptor = {
+    sizeof(AudNodeDescriptor),
+    AUD_ABI_VERSION_MAJOR,
+    AUD_ABI_VERSION_MINOR,
+    1,
+    AUD_GRAPH_NOTE_MERGE_TYPE_ID,
+    "Note Merge",
+    "Audanika",
+    AUD_NODE_CAP_VARIABLE_BLOCK | AUD_NODE_CAP_EVENTS |
+        AUD_NODE_CAP_EVENT_OUTPUT,
+    0,
+    0,
+    0,
+    nullptr,
+    nullptr,
+    AUD_NOTE_MERGE_NUM_INPUTS,
+    1,
+    kNoteMergeEventInputs,
+    kNoteMergeEventOutputs,
+    AUD_NOTE_MERGE_NUM_PARAMS,
+    0,
+    kNoteMergeParams,
+    nullptr,
+    &kNoteMergeVTable,
+};
+
 }  // namespace
 
 const AudNodeDescriptor& tapDescriptor() { return kTapDescriptor; }
@@ -731,7 +846,7 @@ int32_t registerReferenceNodes(const AudHostApi* host) {
   const AudNodeDescriptor* descriptors[] = {
       &kTapDescriptor,    &kOscillatorDescriptor,   &kMixerDescriptor,
       &kFilterDescriptor, &kChannelSplitDescriptor, &kPanDescriptor,
-      &kNoteMapDescriptor};
+      &kNoteMapDescriptor, &kNoteMergeDescriptor};
   for (const AudNodeDescriptor* descriptor : descriptors) {
     const int32_t result = host->register_node_type(host->host, descriptor);
     if (result != AUD_OK) return result;

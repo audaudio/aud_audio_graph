@@ -51,6 +51,7 @@ typedef struct AudGraph AudGraph;
 #define AUD_GRAPH_CHANNEL_SPLIT_TYPE_ID "aud.graph.channel_split"
 #define AUD_GRAPH_PAN_TYPE_ID "aud.graph.pan"
 #define AUD_GRAPH_NOTE_MAP_TYPE_ID "aud.graph.note_map"
+#define AUD_GRAPH_NOTE_MERGE_TYPE_ID "aud.graph.note_merge"
 
 // The handle of the graph itself.
 #define AUD_GRAPH_NODE 0
@@ -131,6 +132,13 @@ enum {
   AUD_NOTE_MAP_PARAM_SHIFT = 3,        // -48 to 48
   AUD_NOTE_MAP_PARAM_CHANNEL_OUT = 4,  // 0 to 16
   AUD_NOTE_MAP_NUM_PARAMS = 5,
+  // The note merge: an event input per source, one output. A tone begins with
+  // the first note on and ends with the last note off of its inputs.
+  AUD_NOTE_MERGE_NUM_INPUTS = 64,
+  // A mask of the channels on which a note on of a tone that sounds strikes
+  // it again, bit n for MIDI channel n + 1; on the others it is dropped.
+  AUD_NOTE_MERGE_PARAM_RETRIGGER = 0,  // 0 to 65535, 65535 by default
+  AUD_NOTE_MERGE_NUM_PARAMS = 1,
 };
 
 // How a graph is created. Zero means the default.
