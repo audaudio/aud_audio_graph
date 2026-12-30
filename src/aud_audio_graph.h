@@ -530,9 +530,16 @@ AUD_EXPORT int32_t aud_graph_send_event(AudGraph* graph, int32_t node,
                                         const AudTimestamp* at, uint32_t id);
 
 // [control, one producer] Cancels waiting events: those with `id`, or all
-// of `node` when `id` is 0, or every waiting event when both are 0.
+// of `node` when `id` is 0, or every waiting event when both are 0. An event
+// with a time waits until the block of its time has begun.
 AUD_EXPORT int32_t aud_graph_cancel(AudGraph* graph, int32_t node,
                                     uint32_t id);
+
+// [control, one producer] The same for the ids from `first`, at least 1, to
+// `last`, of `node` or of every node when it is 0: who keeps a range of ids to
+// itself takes back all it sent ahead with one call, and nothing of others.
+AUD_EXPORT int32_t aud_graph_cancel_ids(AudGraph* graph, int32_t node,
+                                        uint32_t first, uint32_t last);
 
 // [control, one producer] Ends what sounds at event input `port` of `node`:
 // the running notes the engine delivered there, whoever played them, get one

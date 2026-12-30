@@ -107,9 +107,23 @@ external int aud_event_source_stats(
 external int aud_graph_begin(ffi.Pointer<AudGraph> graph);
 
 /// [control, one producer] Cancels waiting events: those with `id`, or all
-/// of `node` when `id` is 0, or every waiting event when both are 0.
+/// of `node` when `id` is 0, or every waiting event when both are 0. An event
+/// with a time waits until the block of its time has begun.
 @ffi.Native<ffi.Int32 Function(ffi.Pointer<AudGraph>, ffi.Int32, ffi.Uint32)>()
 external int aud_graph_cancel(ffi.Pointer<AudGraph> graph, int node, int id);
+
+/// [control, one producer] The same for the ids from `first`, at least 1, to
+/// `last`, of `node` or of every node when it is 0: who keeps a range of ids to
+/// itself takes back all it sent ahead with one call, and nothing of others.
+@ffi.Native<
+  ffi.Int32 Function(ffi.Pointer<AudGraph>, ffi.Int32, ffi.Uint32, ffi.Uint32)
+>()
+external int aud_graph_cancel_ids(
+  ffi.Pointer<AudGraph> graph,
+  int node,
+  int first,
+  int last,
+);
 
 /// [control] Asks a running load to stop; the node ends it with
 /// AUD_ERROR_CANCELLED as soon as it looks. AUD_ERROR_NOT_FOUND for a load

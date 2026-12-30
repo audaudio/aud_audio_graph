@@ -144,6 +144,56 @@ AUD_TEST(inputs_take_events_with_a_time_and_give_them_back) {
   AUD_CHECK(s.render(64, 3) == Notes({{4, 20, true, 62}}));
 }
 
+AUD_TEST(a_cancellation_reaches_what_came_with_it_in_one_block) {
+  // Both are sent before the next block, and the time lies in that block: the
+  // events never wait in the scheduler.
+  InputsFixture s;
+  const AudTimestamp at = atSample(64 + 20);
+  s.send(noteOn(60, 100, 3), &at, 7);
+  s.send(noteOn(62, 100, 3), &at, 8);
+  s.send(noteOn(64, 100, 4), nullptr, 7);
+  AUD_CHECK(aud_graph_cancel(s.f.graph, s.node, 7) == AUD_OK);
+  // What is sent behind it with the same id stays, in its order.
+  s.send(noteOn(65, 100, 3), &at, 7);
+  s.send(noteOn(66, 100, 3), &at, 7);
+  AUD_CHECK(s.render() == Notes({{4, 0, true, 64},
+                                 {3, 20, true, 62},
+                                 {3, 20, true, 65},
+                                 {3, 20, true, 66}}));
+  // All of a node, and everything.
+  const AudTimestamp later = atSample(2 * 64 + 20);
+  s.send(noteOn(70, 100, 3), &later, 1);
+  aud_graph_cancel(s.f.graph, s.node, 0);
+  s.send(noteOn(71, 100, 3), &later, 0);
+  aud_graph_cancel(s.f.graph, AUD_GRAPH_NODE, 0);
+  AUD_CHECK(s.render(64, 3).empty());
+  AUD_CHECK(s.f.stats().scheduled == 0);
+}
+
+AUD_TEST(a_range_of_ids_is_taken_back_at_once) {
+  InputsFixture s;
+  const AudTimestamp soon = atSample(64 + 20);
+  const AudTimestamp later = atSample(5 * 64);
+  for (uint32_t id = 9; id < 14; ++id) {
+    s.send(noteOn(60 + id, 100, 3), id % 2 == 0 ? &soon : &later, id);
+  }
+  s.send(noteOn(60, 100, 3), &later, 0);
+  AUD_CHECK(aud_graph_cancel_ids(s.f.graph, s.node, 10, 12) == AUD_OK);
+  AUD_CHECK(s.render(64, 6) == Notes({{3, 0, true, 69},
+                                      {3, 0, true, 73},
+                                      {3, 0, true, 60}}));
+  AUD_CHECK(aud_graph_cancel_ids(s.f.graph, AUD_GRAPH_NODE, 1, UINT32_MAX) ==
+            AUD_OK);
+  AUD_CHECK(aud_graph_cancel_ids(s.f.graph, s.node, 0, 5) ==
+            AUD_ERROR_INVALID_ARGUMENT);
+  AUD_CHECK(aud_graph_cancel_ids(s.f.graph, s.node, 5, 4) ==
+            AUD_ERROR_INVALID_ARGUMENT);
+  AUD_CHECK(aud_graph_cancel_ids(s.f.graph, 4711, 1, 4) ==
+            AUD_ERROR_NOT_FOUND);
+  AUD_CHECK(aud_graph_cancel_ids(nullptr, s.node, 1, 4) ==
+            AUD_ERROR_INVALID_ARGUMENT);
+}
+
 AUD_TEST(inputs_share_the_limit_of_running_notes) {
   InputsFixture s;
   // Two inputs with 128 notes each fill the tracker of the node.
@@ -474,6 +524,23 @@ AUD_TEST(close_notes_keeps_its_place_among_the_events) {
   aud_graph_start(s.f.graph);
   AUD_CHECK(sorted(s.render()) ==
             Notes({{2, 0, false, 62}, {3, 0, false, 62}}));
+}
+
+AUD_TEST(close_notes_keeps_the_end_a_cancellation_would_take) {
+  // The note off is due at the start of the block, so the closing counts on it;
+  // the cancellation behind the closing comes too late.
+  InputsFixture s;
+  s.send(noteOn(60, 100, 2));
+  s.render();
+  const AudTimestamp start = atSample(2 * 64);
+  s.send(noteOff(60, 2), &start, 7);
+  s.send(noteOn(61, 100, 2));
+  s.send(noteOff(61, 2), &start, 7);
+  aud_graph_close_notes(s.f.graph, s.node, 2);
+  aud_graph_cancel(s.f.graph, s.node, 7);
+  AUD_CHECK(s.render() == Notes({{2, 0, false, 60},
+                                 {2, 0, true, 61},
+                                 {2, 0, false, 61}}));
 }
 
 AUD_TEST(close_notes_leaves_what_waits_for_its_time) {

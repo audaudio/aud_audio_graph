@@ -99,7 +99,8 @@ enum class CommandKind : uint32_t { event, cancel, closeNotes, transport };
 struct Command {
   CommandKind kind = CommandKind::event;
   NodeInstance* instance = nullptr;  // resolved on the control thread
-  uint32_t id = 0;
+  uint32_t id = 0;      // of a cancellation the first id
+  uint32_t lastId = 0;  // of a cancellation
   uint64_t sequence = 0;
   AudEvent event{};
   AudTimestamp at{};
@@ -185,10 +186,10 @@ struct Scheduler {
   uint32_t top(uint32_t domain) const;
   void pop(uint32_t domain);
   void release(uint32_t index);
-  // Removes events: those of `instance` (or all when NULL) with `id` (or
-  // all when 0); `removed` sees each of them before its place is freed.
+  // Removes events: those of `instance` (or all when NULL) with an id from
+  // `first` to `last`; `removed` sees each of them before its place is freed.
   // Returns the number removed.
-  uint32_t cancel(const NodeInstance* instance, uint32_t id,
+  uint32_t cancel(const NodeInstance* instance, uint32_t first, uint32_t last,
                   void (*removed)(void* user, const AudEvent& event),
                   void* user);
 
@@ -524,6 +525,8 @@ struct BlockEvent {
   uint32_t rank = 0;  // note off 0, other 1, note on 2
   uint64_t sequence = 0;
   uint32_t arrival = 0;  // the place in the table before the sort
+  // A closing of the input counts on this note off: no cancellation takes it.
+  bool settled = false;
   AudEvent event{};
 };
 

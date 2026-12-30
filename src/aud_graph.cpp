@@ -655,6 +655,16 @@ int32_t enqueueCommand(AudGraph* graph, Command command) {
   return AUD_OK;
 }
 
+int32_t cancelEvents(AudGraph* graph, NodeInstance* instance, uint32_t first,
+                     uint32_t last) {
+  Command command;
+  command.kind = CommandKind::cancel;
+  command.instance = instance;
+  command.id = first;
+  command.lastId = last;
+  return enqueueCommand(graph, command);
+}
+
 // ............................................................................
 // Instances
 
@@ -1839,11 +1849,20 @@ AUD_EXPORT int32_t aud_graph_cancel(AudGraph* graph, int32_t node,
     instance = instanceOf(graph, node);
     if (instance == nullptr) return AUD_ERROR_NOT_FOUND;
   }
-  Command command;
-  command.kind = CommandKind::cancel;
-  command.instance = instance;
-  command.id = id;
-  return enqueueCommand(graph, command);
+  return cancelEvents(graph, instance, id, id == 0 ? UINT32_MAX : id);
+}
+
+AUD_EXPORT int32_t aud_graph_cancel_ids(AudGraph* graph, int32_t node,
+                                        uint32_t first, uint32_t last) {
+  if (graph == nullptr || first == 0 || first > last) {
+    return AUD_ERROR_INVALID_ARGUMENT;
+  }
+  NodeInstance* instance = nullptr;
+  if (node != AUD_GRAPH_NODE) {
+    instance = instanceOf(graph, node);
+    if (instance == nullptr) return AUD_ERROR_NOT_FOUND;
+  }
+  return cancelEvents(graph, instance, first, last);
 }
 
 AUD_EXPORT int32_t aud_graph_close_notes(AudGraph* graph, int32_t node,

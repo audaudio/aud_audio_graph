@@ -131,7 +131,8 @@ void Scheduler::release(uint32_t index) {
   count -= 1;
 }
 
-uint32_t Scheduler::cancel(const NodeInstance* instance, uint32_t id,
+uint32_t Scheduler::cancel(const NodeInstance* instance, uint32_t first,
+                           uint32_t last,
                            void (*removed)(void* user, const AudEvent& event),
                            void* user) {
   uint32_t cancelled = 0;
@@ -141,7 +142,7 @@ uint32_t Scheduler::cancel(const NodeInstance* instance, uint32_t id,
       const uint32_t index = heap.items[i];
       const ScheduledEvent& event = pool[index];
       const bool matches = (instance == nullptr || event.instance == instance) &&
-                           (id == 0 || event.id == id);
+                           event.id >= first && event.id <= last;
       if (matches) {
         if (removed != nullptr) removed(user, event.event);
         release(index);
@@ -244,6 +245,7 @@ bool addBlockEvent(AudGraph* graph, uint32_t node, const AudEvent& event,
   entry.rank = rankOf(graph, event, graph->current->nodes[node].instance);
   entry.sequence = sequence;
   entry.arrival = graph->numBlockEvents++;
+  entry.settled = false;
   entry.event = event;
   entry.event.struct_size = sizeof(AudEvent);
   entry.event.sample_offset = offset;
@@ -399,7 +401,8 @@ bool closeNotes(AudGraph* graph, NodeInstance* instance, uint32_t node,
 // Ends what an event input plays at the start of the block: its running
 // notes, and those that begin there with an event the table holds already.
 // Each gets one note off: a running note that such an event ends is not
-// closed again. What waits for a later time stays.
+// closed again, and a cancellation behind the closing leaves that event. What
+// waits for a later time stays.
 void closeInput(AudGraph* graph, uint32_t node, uint32_t port) {
   NodeInstance* instance = graph->current->nodes[node].instance;
   const uint32_t count = graph->numBlockEvents;
@@ -408,13 +411,12 @@ void closeInput(AudGraph* graph, uint32_t node, uint32_t port) {
            entry.event.sample_offset == 0 && entry.event.type == AUD_EVENT_UMP;
   };
   for (uint32_t k = 0; k < count; ++k) {
-    const BlockEvent& entry = graph->blockEvents[k];
+    BlockEvent& entry = graph->blockEvents[k];
     const uint32_t* words = entry.event.words;
+    if (!isMine(entry) || !aud_ump_is_note_off(words[0], words[1])) continue;
+    entry.settled = true;
     // A note off ranks first only when it ends a running note (rankOf).
-    if (isMine(entry) && entry.rank == 0 &&
-        aud_ump_is_note_off(words[0], words[1])) {
-      instance->notes.remove(noteKey(entry.event));
-    }
+    if (entry.rank == 0) instance->notes.remove(noteKey(entry.event));
   }
   closeNotes(graph, instance, node, port);
   // The last event of a note in the table says whether it sounds. Its note
@@ -524,7 +526,7 @@ void adoptPending(AudGraph* graph) {
                            : graph->fadeFrames;
     closeNotes(graph, instance, instance->rtIndex);
     const uint32_t purged =
-        graph->scheduler.cancel(instance, 0, releaseRemoved, graph);
+        graph->scheduler.cancel(instance, 0, UINT32_MAX, releaseRemoved, graph);
     releaseScheduled(graph, purged);
     graph->diagnostics.retired += purged;
     graph->eventsDropped.fetch_add(purged, std::memory_order_relaxed);
@@ -1517,6 +1519,40 @@ void closeDisconnected(AudGraph* graph) {
   graph->closedRevision = program->revision;
 }
 
+// Takes back the events with a time that were popped in this block before the
+// cancellation at `at` of the popped commands: when their time lies in this
+// block, they are in its table already and never waited in the scheduler.
+void cancelDelivered(AudGraph* graph, uint32_t at) {
+  const Command* popped = graph->popped.data();
+  const Command& cancel = popped[at];
+  const auto isTakenBack = [&cancel](const Command& command) {
+    return command.kind == CommandKind::event && command.reserved &&
+           (cancel.instance == nullptr ||
+            command.instance == cancel.instance) &&
+           command.id >= cancel.id && command.id <= cancel.lastId;
+  };
+  if (std::none_of(popped, popped + at, isTakenBack)) return;
+  uint32_t kept = 0;
+  for (uint32_t k = 0; k < graph->numBlockEvents; ++k) {
+    const BlockEvent entry = graph->blockEvents[k];
+    // The queue hands the commands over by their sequence.
+    const Command* command = std::lower_bound(
+        popped, popped + at, entry.sequence,
+        [](const Command& c, uint64_t sequence) {
+          return c.sequence < sequence;
+        });
+    if (command != popped + at && command->sequence == entry.sequence &&
+        !entry.settled && isTakenBack(*command)) {
+      releaseMessage(graph, entry.event);
+      continue;
+    }
+    graph->blockEvents[kept] = entry;
+    graph->blockEvents[kept].arrival = kept;
+    kept += 1;
+  }
+  graph->numBlockEvents = kept;
+}
+
 // Places the popped events and applies the cancellations and the closings of
 // inputs in their order.
 void deliverPopped(AudGraph* graph) {
@@ -1525,7 +1561,9 @@ void deliverPopped(AudGraph* graph) {
     if (command.kind == CommandKind::cancel) {
       releaseScheduled(graph,
                        graph->scheduler.cancel(command.instance, command.id,
-                                               releaseRemoved, graph));
+                                               command.lastId, releaseRemoved,
+                                               graph));
+      cancelDelivered(graph, i);
     } else if (command.kind == CommandKind::closeNotes) {
       // A node that went meanwhile closed its notes with its adoption.
       if (graph->current != nullptr && acceptsEvents(command.instance)) {
