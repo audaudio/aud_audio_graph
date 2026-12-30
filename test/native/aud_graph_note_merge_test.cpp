@@ -670,6 +670,85 @@ AUD_TEST(note_merge_goes_on_when_a_connection_goes) {
   AUD_CHECK(m.next() == Arrivals({{128, off(0, 62)}}));
 }
 
+AUD_TEST(note_merge_ends_what_a_closed_input_held_alone) {
+  MergeFixture m;
+  m.strikeAgain(0);
+  m.send(1, on(0, 60));
+  m.send(2, on(0, 60));
+  m.send(2, on(0, 64));
+  m.next();
+  AUD_CHECK(aud_graph_close_notes(m.f.graph, m.merge, 2) == AUD_OK);
+  AUD_CHECK(m.next() == Arrivals({{64, off(0, 64)}}));
+  m.send(1, off(0, 60, 3));
+  AUD_CHECK(m.next() == Arrivals({{128, off(0, 60, 3)}}));
+}
+
+AUD_TEST(note_merge_leaves_no_tone_open_while_the_graph_is_edited) {
+  // Blocks render on a thread of their own while the control side plays
+  // eight inputs, closes some, takes connections away and brings them back.
+  MergeFixture m;
+  int32_t emitters[2];
+  for (int32_t& emitter : emitters) {
+    emitter = m.f.node("aud.test.emitter");
+  }
+  const auto wire = [&m, &emitters](uint32_t i, bool connected) {
+    m.f.commit([&] {
+      if (connected) {
+        aud_graph_connect_events(m.f.graph, emitters[i], 0, m.merge, i);
+      } else {
+        aud_graph_disconnect_events(m.f.graph, emitters[i], 0, m.merge, i);
+      }
+    });
+  };
+  bool wired[2] = {true, true};
+  for (uint32_t i = 0; i < 2; ++i) wire(i, true);
+  std::atomic<bool> stop{false};
+  std::thread audio([&] {
+    while (!stop.load(std::memory_order_acquire)) {
+      m.f.render(64);
+      std::this_thread::yield();
+    }
+  });
+  std::mt19937 random(7);
+  for (int i = 0; i < 4000; ++i) {
+    const uint32_t input = random() % 8;
+    const uint32_t note = 60 + random() % 4;
+    const uint32_t word = random() % 2 == 0 ? on(0, note) : off(0, note);
+    AudEvent event = aud_event_ump(&word, 1, 0, input < 2 ? 0 : input);
+    const int32_t node = input < 2 ? emitters[input] : m.merge;
+    aud_graph_send_event(m.f.graph, node, &event, nullptr, 0);
+    if (i % 97 == 0) {
+      aud_graph_close_notes(m.f.graph, m.merge, random() % 8);
+    }
+    if (i % 61 == 0) {
+      const uint32_t which = random() % 2;
+      wired[which] = !wired[which];
+      wire(which, wired[which]);
+    }
+    if (i % 16 == 0) std::this_thread::yield();
+    m.f.takeAll();
+  }
+  stop.store(true, std::memory_order_release);
+  audio.join();
+  // Every source goes, without a stop of the graph, which would close the
+  // notes of the target whatever the node does.
+  for (uint32_t i = 0; i < 2; ++i) {
+    if (wired[i]) wire(i, false);
+  }
+  for (uint32_t i = 0; i < 8; ++i) {
+    m.f.render(64);
+    AUD_CHECK(aud_graph_close_notes(m.f.graph, m.merge, i) == AUD_OK);
+  }
+  for (int i = 0; i < 4; ++i) m.f.render(64);
+  Sounding sounding;
+  for (const Record& r : g_records) {
+    if (r.node == m.recorder) sounding.hear({{r.word0, r.word1}});
+  }
+  AUD_CHECK(sounding.tones.empty());
+  AUD_CHECK(sounding.doubled == 0);
+  AUD_CHECK(m.f.stats().realtime_violations == 0);
+}
+
 AUD_TEST(note_merge_takes_no_more_notes_than_the_engine_keeps) {
   MergeFixture m;
   m.strikeAgain(0);

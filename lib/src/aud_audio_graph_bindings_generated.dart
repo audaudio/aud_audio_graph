@@ -117,6 +117,22 @@ external int aud_graph_cancel(ffi.Pointer<AudGraph> graph, int node, int id);
 @ffi.Native<ffi.Int32 Function(ffi.Pointer<AudGraph>, ffi.Int32)>()
 external int aud_graph_cancel_load(ffi.Pointer<AudGraph> graph, int id);
 
+/// [control, one producer] Ends what sounds at event input `port` of `node`:
+/// the running notes the engine delivered there, whoever played them, get one
+/// note off each at the start of the block that takes the call. It keeps its
+/// place among the events: a note on sent before it for the next block ends as
+/// well, one sent after it sounds. An event that waits for its time stays;
+/// aud_graph_cancel takes it back. AUD_ERROR_INVALID_ARGUMENT for an input the
+/// node does not have, AUD_ERROR_NOT_FOUND for an unknown node and for the
+/// graph itself, AUD_ERROR_STATE, AUD_ERROR_RETIRED and AUD_ERROR_QUEUE_FULL
+/// as for an event.
+@ffi.Native<ffi.Int32 Function(ffi.Pointer<AudGraph>, ffi.Int32, ffi.Uint32)>()
+external int aud_graph_close_notes(
+  ffi.Pointer<AudGraph> graph,
+  int node,
+  int port,
+);
+
 /// [control] Compiles the topology and publishes the program; returns the
 /// revision (> 0) or an error code, e.g. AUD_ERROR_CYCLE. On an error the
 /// transaction stays open.

@@ -101,7 +101,8 @@ types of the graph with their parameters.
 - The limits of a graph: at most 64 event sources
   (`AUD_GRAPH_MAX_EVENT_SOURCES`); messages to nodes of at most 16
   arguments and 1000 bytes; a scheduler lookahead of 10 s; a tail of at
-  most 10 s for removed nodes; note trackers of 256 notes per node; an
+  most 10 s for removed nodes; note trackers of 256 notes per node, all
+  its event inputs together; an
   arena of 3 × `max_events_per_block` + 768 entries for the events the
   nodes emit in a block - beyond it they are dropped and counted.
 - Offline renders are not recorded in the render load.
@@ -128,16 +129,19 @@ The engine behind `src/aud_audio_graph.h`, built on the contracts of
   low-latency opt-out, buffers reused by lifetime — and the realtime thread
   adopts it at the next block start and acknowledges the revision. Removed
   connections fade out over 5 ms, new ones fade in, removed nodes render
-  their tail (at most 10 s) before they are freed.
+  their tail (at most 10 s) before they are freed. A removed event
+  connection ends the notes at the input it led to; that of a removed node
+  stays until the node has handed on its note offs.
 - The realtime contract (interop-002): a parameter queue and an event queue
   with fixed capacities that refuse instead of dropping, a per-block budget,
   a time-ordered scheduler with a 10 s lookahead for events in sample, host
   or beat time, pre-delivery by the path latency, cancellation by id or
   node, late events played at the block start or dropped, the events of
   one offset in the order they came - note offs first, note ons last -,
-  those of one render request too (ticket 37), running notes closed on
-  retirement, stop and reset, lossy taps, a notification thread that
-  wakes the control thread.
+  those of one render request too (ticket 37), running notes kept per event
+  input and closed on retirement, stop and reset, or for one input by
+  `aud_graph_close_notes`, lossy taps, a notification thread that wakes the
+  control thread.
 - The lifecycle (lifecycle-001): created, prepared, running, suspended,
   stopped, disposed; a re-prepare for a new sample rate or block size.
 - Time (time-001): the stream's host times feed the filter of the core,
@@ -149,7 +153,8 @@ The engine behind `src/aud_audio_graph.h`, built on the contracts of
   and events - a request without the input buses reads silence there -, and the offline renderer over a virtual timeline.
 - The reference nodes `aud.graph.oscillator`, `aud.graph.mixer`,
   `aud.graph.filter`, `aud.graph.channel_split`, `aud.graph.feedback`,
-  `aud.graph.tap`, `aud.graph.pan` and `aud.graph.note_map`; `aud.core.gain` of the core is
+  `aud.graph.tap`, `aud.graph.pan`, `aud.graph.note_map` and
+  `aud.graph.note_merge`; `aud.core.gain` of the core is
   registered by the Dart side. `aud.graph.channel_split` hands every channel voice message of its
   event input to the event output of its MIDI channel, `ch1` to `ch16`,
   and every other event to `ch1` - e.g. to play an instrument of its own
@@ -207,6 +212,33 @@ map ends with the last of them, as does a pedal. All notes off ends the notes of
 its channel where they left, and goes no further while another channel plays
 there. Notes shifted beyond the keys 0 to 127 are
 dropped; events of no channel pass unchanged.
+
+### The note merge
+
+`aud.graph.note_merge` (`AudNoteMerge` in Dart) lets several sources play one
+target, a sampler for example, so that a tone several of them play sounds once.
+Each source plays an event input of its own, `in1` to `in64`; the node has one
+event output and no audio.
+
+- Of a tone - a group, a channel and a key - the first note on leaves and the
+  last note off. In between, a note on of another source strikes the tone again,
+  a note off and the note on at the same sample, or is dropped: `retrigger` is a
+  mask of the MIDI channels that strike again, all by default.
+- An input holds a tone or does not: two note ons of one input end with one note
+  off. A note off of an input that does not hold the tone is dropped while
+  another one does; when nobody does it passes.
+- All sound off, all notes off and the modes that imply it end the tones of
+  their channel for every input and pass. Everything else passes unchanged,
+  pedals too: a pedal one source lifts is up for all.
+- An event counts at the sample it sounds at. At one sample the note off that
+  ends a running note comes first when the control side, a host or an event
+  source sent it; of what other nodes emit, the node that runs first.
+- A source that goes ends what its input held and no more: an event source that
+  is released, a connection or a node that is removed, or an input
+  `aud_graph_close_notes` closes.
+- The node keeps at most 256 running notes, all inputs together, as every node
+  does; for more, or for more than 64 sources, put a second one in front of an input.
+  What plays the target beside the node is not counted.
 
 ### The resources of the process (ticket 25)
 
@@ -279,8 +311,9 @@ scheduler and before the host's events.
   the push; a note off that does not fit raises release.
 - `aud_event_source_release`, from any thread: before the next drain the
   queue empties - note offs and controllers at the block start, note ons
-  dropped and counted -, then the target's notes close and CC64 = 0 and
-  CC66 = 0 lift the pedals the source delivered. A removed target gets the
+  dropped and counted -, then the notes the target got at the input of the
+  source close and CC64 = 0 and CC66 = 0 lift the pedals the source
+  delivered; its other inputs go on. A removed target gets the
   pedal offs with its note offs; the routes of a retiring node to living
   nodes stay until it is done, so the note offs a pass-through node
   forwards arrive downstream.
@@ -488,6 +521,7 @@ await graph.adopted(revision);                           // the realtime thread 
 graph.fadeOutput(audible: false);                        // over fadeFrames; the graph renders on
 print(graph.outputAudible);                              // what was asked for last
 graph.sendEvent(osc, noteOn, at: AudTimestamp.beat(4));  // scheduled, pre-delivered by its lead
+graph.closeNotes(osc);                                   // ends what sounds at its input 0
 graph.transport(const AudTransportRequest.start());
 graph.notifications.listen((n) => ...);                  // revisions, diagnostics, events, loads
 graph.readTap(tap, frames: 512);                         // the recent signal of a tap node

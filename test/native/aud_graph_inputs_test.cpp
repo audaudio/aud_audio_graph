@@ -422,3 +422,87 @@ AUD_TEST(a_removed_connection_closes_a_note_a_parked_node_waits_for) {
   f.render(64);
   AUD_CHECK(g_lastPreset->events == 2 && g_lastPreset->held() == 0);
 }
+
+// ############################################################################
+// The call that closes an input
+
+AUD_TEST(close_notes_ends_the_notes_of_one_input) {
+  InputsFixture s;
+  s.send(noteOn(60, 100, 1));
+  s.send(noteOn(60, 100, 2));
+  s.send(noteOn(64, 100, 2));
+  s.render();
+  AUD_CHECK(aud_graph_close_notes(s.f.graph, s.node, 2) == AUD_OK);
+  AUD_CHECK(sorted(s.render()) ==
+            Notes({{2, 0, false, 60}, {2, 0, false, 64}}));
+  // Nothing is left to close there; input 1 goes on.
+  AUD_CHECK(aud_graph_close_notes(s.f.graph, s.node, 2) == AUD_OK);
+  AUD_CHECK(s.render(64, 2).empty());
+  s.send(noteOff(60, 1));
+  AUD_CHECK(s.render() == Notes({{1, 0, false, 60}}));
+}
+
+AUD_TEST(close_notes_keeps_its_place_among_the_events) {
+  InputsFixture s;
+  s.send(noteOn(60, 100, 2));
+  s.render();
+  // In one block: a running note its own note off ends, a note that is struck
+  // again, a new one, one that begins and ends, then the call, then a note on
+  // of the same pitch.
+  s.send(noteOn(61, 100, 2));
+  s.render();
+  s.send(noteOff(60, 2));
+  s.send(noteOn(61, 100, 2));
+  s.send(noteOn(62, 100, 2));
+  s.send(noteOn(63, 100, 2));
+  s.send(noteOff(63, 2));
+  s.send(noteOn(62, 100, 3));
+  AUD_CHECK(aud_graph_close_notes(s.f.graph, s.node, 2) == AUD_OK);
+  s.send(noteOn(62, 100, 2));
+  const std::vector<Seen> seen = s.render();
+  std::vector<bool> at[128];
+  for (const Seen& note : seen) {
+    if (note.port == 2) at[note.note].push_back(note.on);
+  }
+  using Life = std::vector<bool>;
+  AUD_CHECK(at[60] == Life({false}));
+  AUD_CHECK(at[61] == Life({false, true, false}));
+  AUD_CHECK(at[62] == Life({true, false, true}));
+  AUD_CHECK(at[63] == Life({true, false}));
+  // What sounds now is the note behind the call and that of input 3.
+  aud_graph_stop(s.f.graph);
+  aud_graph_start(s.f.graph);
+  AUD_CHECK(sorted(s.render()) ==
+            Notes({{2, 0, false, 62}, {3, 0, false, 62}}));
+}
+
+AUD_TEST(close_notes_leaves_what_waits_for_its_time) {
+  InputsFixture s;
+  const AudTimestamp sameBlock = atSample(64 + 9);
+  const AudTimestamp later = atSample(3 * 64 + 5);
+  s.send(noteOn(60, 100, 2), &sameBlock);
+  s.send(noteOn(62, 100, 2), &later);
+  aud_graph_close_notes(s.f.graph, s.node, 2);
+  AUD_CHECK(s.render() == Notes({{2, 9, true, 60}}));
+  AUD_CHECK(s.render(64, 2) == Notes({{2, 5, true, 62}}));
+}
+
+AUD_TEST(close_notes_refuses_what_has_no_such_input) {
+  InputsFixture s;
+  AUD_CHECK(aud_graph_close_notes(nullptr, s.node, 0) ==
+            AUD_ERROR_INVALID_ARGUMENT);
+  AUD_CHECK(aud_graph_close_notes(s.f.graph, s.node, kTestInputs) ==
+            AUD_ERROR_INVALID_ARGUMENT);
+  AUD_CHECK(aud_graph_close_notes(s.f.graph, 4711, 0) == AUD_ERROR_NOT_FOUND);
+  AUD_CHECK(aud_graph_close_notes(s.f.graph, AUD_GRAPH_NODE, 0) ==
+            AUD_ERROR_NOT_FOUND);
+  const int32_t loose = s.f.node("aud.test.recorder");
+  AUD_CHECK(aud_graph_close_notes(s.f.graph, loose, 0) == AUD_ERROR_STATE);
+  // A call for a node that goes before the block takes it does no harm.
+  s.send(noteOn(60, 100, 2));
+  s.render();
+  AUD_CHECK(aud_graph_close_notes(s.f.graph, s.node, 2) == AUD_OK);
+  s.f.commit([&] { aud_graph_remove_node(s.f.graph, s.node); });
+  AUD_CHECK(aud_graph_close_notes(s.f.graph, s.node, 2) == AUD_ERROR_RETIRED);
+  AUD_CHECK(s.render() == Notes({{2, 0, false, 60}}));
+}

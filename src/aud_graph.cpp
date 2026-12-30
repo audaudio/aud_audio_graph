@@ -1846,6 +1846,23 @@ AUD_EXPORT int32_t aud_graph_cancel(AudGraph* graph, int32_t node,
   return enqueueCommand(graph, command);
 }
 
+AUD_EXPORT int32_t aud_graph_close_notes(AudGraph* graph, int32_t node,
+                                         uint32_t port) {
+  if (graph == nullptr) return AUD_ERROR_INVALID_ARGUMENT;
+  NodeInstance* instance = instanceOf(graph, node);
+  if (instance == nullptr) return AUD_ERROR_NOT_FOUND;
+  if (instance->retired) return AUD_ERROR_RETIRED;
+  if (!instance->committed) return AUD_ERROR_STATE;
+  if (port >= instance->descriptor->num_event_inputs) {
+    return AUD_ERROR_INVALID_ARGUMENT;
+  }
+  Command command;
+  command.kind = CommandKind::closeNotes;
+  command.instance = instance;
+  command.event.port = port;
+  return enqueueCommand(graph, command);
+}
+
 AUD_EXPORT int32_t aud_graph_set_string(AudGraph* graph, int32_t node,
                                         uint32_t key, const char* value) {
   NodeInstance* instance = instanceOf(graph, node);

@@ -497,6 +497,53 @@ void main() {
         expect(graph.stats.eventsDelivered, 1);
       });
 
+      test('closes the notes of one input', () {
+        final merge = graph.createNode(AudNoteMerge.typeId);
+        expect(
+          () => graph.closeNotes(merge),
+          throwsA(
+            isA<AudGraphException>().having(
+              (e) => e.name,
+              'name',
+              'AUD_ERROR_STATE',
+            ),
+          ),
+        );
+        graph.transaction((tx) => tx.connectEvents(merge, graph.io));
+        graph.start();
+        final received = <AudGraphNotification>[];
+        graph.notifications.listen(received.add);
+        AudEvent on(int note, int port) => AudUmpEvent.fromMessage(
+          MidiNoteOn(channel: 0, note: note, velocity: 100),
+          port: port,
+        ).single;
+        AudEvent off(int note) => AudUmpEvent.fromMessage(
+          MidiNoteOff(channel: 0, note: note, velocity: 64),
+        ).single;
+        List<AudEvent> arrived() {
+          received.clear();
+          render(256);
+          graph.pump();
+          return [
+            for (final notification
+                in received.whereType<AudEventNotification>())
+              notification.event,
+          ];
+        }
+
+        graph.sendEvent(merge, on(60, 0));
+        graph.sendEvent(merge, on(62, 3));
+        expect(arrived(), [on(60, 0), on(62, 0)]);
+        graph.closeNotes(merge, port: 3);
+        expect(arrived(), [off(62)]);
+        graph.closeNotes(merge);
+        expect(arrived(), [off(60)]);
+        expect(
+          () => graph.closeNotes(merge, port: AudNoteMerge.inputs),
+          throwsA(isA<AudGraphException>()),
+        );
+      });
+
       test('routes events of the graph to the control thread', () {
         final osc = oscillator();
         graph.transaction((tx) {

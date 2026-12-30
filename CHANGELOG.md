@@ -9,6 +9,7 @@
 ### Changed
 
 - Close the notes of one event input of a node
+- End the notes at one input with aud_graph_close_notes
 
 ### Removed
 

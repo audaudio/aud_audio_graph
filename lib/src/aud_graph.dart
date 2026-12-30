@@ -267,6 +267,13 @@ abstract interface class AudGraph implements AudGraphClient {
   /// 0, or every waiting event without both.
   void cancel({AudNode? node, int id = 0});
 
+  /// Ends what sounds at the event input [port] of [node], with one note off
+  /// per note at the start of the next block, whoever played it; the notes at
+  /// its other inputs go on. It keeps its place among the events: a note sent
+  /// before it for the next block ends too, one sent after it sounds. An event
+  /// that waits for its time stays, [cancel] takes it back.
+  void closeNotes(AudNode node, {int port = 0});
+
   // ...........................................................................
   // Event sources (interop-003, midi-003, ticket 26)
 
