@@ -6,6 +6,7 @@
 
 - Add a node that merges the notes of several sources
 - Add a call that closes the notes of one event input
+- Add AudNoteMerge and document the note merge
 
 ### Changed
 
