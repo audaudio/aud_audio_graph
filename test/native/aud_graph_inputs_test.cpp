@@ -462,8 +462,11 @@ AUD_TEST(a_removal_closes_its_input_once) {
 
 namespace {
 
-// An emitter in front of a node a state call can park; `sounding` is what the
-// node holds.
+// The first words of the events a node got.
+using Words = std::vector<uint32_t>;
+
+// An emitter in front of a node a state call can park; `held` counts the notes
+// the node holds.
 struct ParkedFixture {
   Fixture f;
   int32_t emitter;
@@ -510,7 +513,7 @@ struct ParkedFixture {
   }
 
   // Renders a block and returns the first words of what the node got in it.
-  std::vector<uint32_t> render() {
+  Words render() {
     g_lastPreset->heard.clear();
     f.render(64);
     return g_lastPreset->heard;
@@ -541,7 +544,6 @@ AUD_TEST(a_removed_connection_closes_what_a_parked_node_waits_for) {
 // The order of what waited for a parked node
 
 AUD_TEST(events_wait_for_a_parked_node_in_the_order_of_their_times) {
-  using Words = std::vector<uint32_t>;
   // The first block ended at 64.
   ParkedFixture p;
   p.whileParked([&] {
@@ -567,7 +569,6 @@ AUD_TEST(events_wait_for_a_parked_node_in_the_order_of_their_times) {
 }
 
 AUD_TEST(what_a_node_in_front_hands_a_parked_node_waits_at_its_time_too) {
-  using Words = std::vector<uint32_t>;
   // One tone goes to the node itself and ends over the one in front, another
   // the other way round.
   ParkedFixture p;
@@ -583,7 +584,6 @@ AUD_TEST(what_a_node_in_front_hands_a_parked_node_waits_at_its_time_too) {
 }
 
 AUD_TEST(what_waited_comes_behind_a_note_off_of_its_own_time) {
-  using Words = std::vector<uint32_t>;
   // A tone that runs is ended and struck again at one sample while the node is
   // parked: the rule of one sample holds for what waits as well.
   ParkedFixture p;
@@ -636,7 +636,6 @@ AUD_TEST(a_parked_node_gets_its_events_in_the_order_of_a_free_one) {
 // The release of a source in front of a parked node
 
 AUD_TEST(a_release_ends_what_a_parked_node_waits_for) {
-  using Words = std::vector<uint32_t>;
   for (const bool destroy : {false, true}) {
     ParkedFixture p;
     AudEventSource* source = makeSource(p.f, p.node, AUD_SOURCE_TIMING_IMMEDIATE);
@@ -666,7 +665,6 @@ AUD_TEST(a_release_ends_what_a_parked_node_waits_for) {
 }
 
 AUD_TEST(a_release_does_its_work_while_the_node_is_parked) {
-  using Words = std::vector<uint32_t>;
   ParkedFixture p;
   AudEventSource* source = makeSource(p.f, p.node, AUD_SOURCE_TIMING_IMMEDIATE);
   pushWord(source, on(60));
@@ -716,7 +714,6 @@ AUD_TEST(a_release_leaves_no_note_open_however_long_the_node_is_parked) {
 }
 
 AUD_TEST(a_release_leaves_what_begins_in_its_block) {
-  using Words = std::vector<uint32_t>;
   // The control side strikes a tone at the same input in the block of the
   // release: it goes on, as it does without a parked node.
   ParkedFixture p;
