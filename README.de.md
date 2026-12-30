@@ -252,6 +252,9 @@ Knoten hat einen Event-Ausgang und kein Audio.
   jeder Knoten; für mehr, oder für mehr als 64 Quellen, kommt ein zweiter vor
   einen Eingang.
   Was das Ziel am Knoten vorbei spielt, zählt er nicht.
+- Beendet die Engine die Noten des Ziels allein - weil es sich beim Stopp des
+  Transports zurücksetzt oder bei gehaltenen Noten neu dahinter kam -, hält der
+  Knoten sie weiter, bis ihre Note-offs kommen.
 
 ### Die Ressourcen des Prozesses (Ticket 25)
 

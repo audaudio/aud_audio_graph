@@ -549,10 +549,10 @@ AUD_EXPORT int32_t aud_graph_cancel_ids(AudGraph* graph, int32_t node,
 // note off each at the start of the block that takes the call. It keeps its
 // place among the events: a note on sent before it for the next block ends as
 // well, one sent after it sounds. An event that waits for its time stays;
-// aud_graph_cancel takes it back. AUD_ERROR_INVALID_ARGUMENT for an input the
-// node does not have, AUD_ERROR_NOT_FOUND for an unknown node and for the
-// graph itself, AUD_ERROR_STATE, AUD_ERROR_RETIRED and AUD_ERROR_QUEUE_FULL
-// as for an event.
+// aud_graph_cancel takes it back. AUD_ERROR_INVALID_ARGUMENT for the graph
+// itself and for an input the node does not have, AUD_ERROR_NOT_FOUND for an
+// unknown node, AUD_ERROR_STATE, AUD_ERROR_RETIRED and AUD_ERROR_QUEUE_FULL as
+// for an event.
 AUD_EXPORT int32_t aud_graph_close_notes(AudGraph* graph, int32_t node,
                                          uint32_t port);
 

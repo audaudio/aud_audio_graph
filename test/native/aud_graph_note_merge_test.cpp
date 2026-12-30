@@ -288,6 +288,19 @@ AUD_TEST(note_merge_rules_keep_a_hold_as_a_flag) {
   AUD_CHECK(rules.rules.numHolds() == 0);
 }
 
+AUD_TEST(note_merge_rules_end_the_tones_in_the_order_they_began) {
+  Rules rules;
+  rules.take(0, on(0, 60));
+  rules.take(0, on(0, 64));
+  rules.take(1, on(0, 60));
+  // The one who began the tone lets go; it began first all the same.
+  AUD_CHECK(rules.take(0, off(0, 60)).empty());
+  const uint32_t allOff = aud_ump_midi1_word(0, 0xB0, 123, 0);
+  AUD_CHECK(rules.take(2, allOff) ==
+            Packets({{off(0, 60), 0}, {off(0, 64), 0}, {allOff, 0}}));
+  AUD_CHECK(rules.rules.numHolds() == 0);
+}
+
 AUD_TEST(note_merge_rules_drop_a_note_off_of_who_holds_nothing) {
   Rules rules;
   rules.take(0, on(0, 60));

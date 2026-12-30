@@ -135,13 +135,24 @@ class NoteMergeRules {
     return true;
   }
 
+  // Ends a hold. While another input holds the tone, it keeps its place in the
+  // order in which the tones began.
   void release(const Hold& hold) {
-    numHolds_ =
-        static_cast<uint32_t>(std::remove(holds_, end(), hold) - holds_);
+    Hold* place = std::find(holds_, end(), hold);
+    if (place == end()) return;
+    Hold* next = std::find_if(place + 1, end(), [&hold](const Hold& other) {
+      return other.tone == hold.tone;
+    });
+    if (next != end()) {
+      *place = *next;
+      place = next;
+    }
+    std::copy(place + 1, end(), place);
+    numHolds_ -= 1;
   }
 
   // Ends every tone of the group and the channel of the packet `like`, each
-  // with one note off, in the order of their first holds.
+  // with one note off, in the order in which the tones began.
   template <class Emit>
   void endChannel(uint32_t like, Emit&& emit) {
     const uint32_t channel = toneOf(like) >> 8;

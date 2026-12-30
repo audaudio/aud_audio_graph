@@ -669,7 +669,7 @@ AUD_TEST(close_notes_refuses_what_has_no_such_input) {
             AUD_ERROR_INVALID_ARGUMENT);
   AUD_CHECK(aud_graph_close_notes(s.f.graph, 4711, 0) == AUD_ERROR_NOT_FOUND);
   AUD_CHECK(aud_graph_close_notes(s.f.graph, AUD_GRAPH_NODE, 0) ==
-            AUD_ERROR_NOT_FOUND);
+            AUD_ERROR_INVALID_ARGUMENT);
   const int32_t loose = s.f.node("aud.test.recorder");
   AUD_CHECK(aud_graph_close_notes(s.f.graph, loose, 0) == AUD_ERROR_STATE);
   // A call for a node that goes before the block takes it does no harm.

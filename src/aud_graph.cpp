@@ -1924,7 +1924,9 @@ AUD_EXPORT int32_t aud_graph_cancel_ids(AudGraph* graph, int32_t node,
 
 AUD_EXPORT int32_t aud_graph_close_notes(AudGraph* graph, int32_t node,
                                          uint32_t port) {
-  if (graph == nullptr) return AUD_ERROR_INVALID_ARGUMENT;
+  if (graph == nullptr || node == AUD_GRAPH_NODE) {
+    return AUD_ERROR_INVALID_ARGUMENT;
+  }
   NodeInstance* instance = instanceOf(graph, node);
   if (instance == nullptr) return AUD_ERROR_NOT_FOUND;
   if (instance->retired) return AUD_ERROR_RETIRED;

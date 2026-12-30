@@ -240,6 +240,9 @@ event output and no audio.
 - The node keeps at most 256 running notes, all inputs together, as every node
   does; for more, or for more than 64 sources, put a second one in front of an input.
   What plays the target beside the node is not counted.
+- When the engine ends the notes of the target alone - it resets when the
+  transport stops, or was put behind the node while notes are held -, the node
+  goes on holding them until their note offs.
 
 ### The resources of the process (ticket 25)
 

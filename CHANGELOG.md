@@ -4,22 +4,32 @@
 
 ### Added
 
+- Play every event input of a node of a remote graph, at a time and under an id
+- Take back a range of events with aud_graph_cancel_ids
+
+### Fixed
+
+- Count a note once in both kinds of MIDI, so that none stays open
+- Take back an event also in the block it is due in
+- End the notes of a removed node whose route became a circle
+
+## 1.6.0 - 2026-12-30
+
+### Added
+
 - Add a node that merges the notes of several sources
+- Add a call that closes the notes of one event input
+- Add AudNoteMerge and document the note merge
 
 ### Changed
 
-- Close the notes of one event input of a node
-- End the notes at one input with aud_graph_close_notes
-- Take back a range of events, also within their block
-- End the notes of a route that became a circle
-- Count a note once in both kinds of MIDI
-- Play every event input of a node of a remote graph
-- End no note of a connection made again in time
+- Close the notes of an event source at its input alone
+- End the notes of an input whose connection is removed: a note that came over
+an event connection no longer outlives it
 
-### Removed
+### Fixed
 
-- Hand on the note offs of every removed node
-- End the notes that came over a removed connection
+- Fix note offs a removed node lost at an older node
 
 ## 1.5.0 - 2026-12-27
 
@@ -141,7 +151,6 @@
 
 - Keep test within the test_api that flutter_test pins
 
-
 ## 0.6.0 - 2026-10-28
 
 ### Changed
@@ -165,7 +174,6 @@
 - Upgrade aud_midi_standard to 0.2.0
 
 - Lift the lock file to the newest resolvable versions
-
 
 ## 0.5.5 - 2026-10-24
 
@@ -256,7 +264,6 @@
 
 - The README examples compile; the p99 of 47 voices on the Galaxy Tab S4 is 1.29
 
-
 ## 0.5.1 - 2026-10-12
 
 ### Added
@@ -306,7 +313,6 @@
 - The capacity of a source is at most 2^20; the Dart example attaches, detaches, sets latencyNs and lists graph.eventSources
 
 - Statics after the public getters; the stress tests carry their numbers in AUD_CHECK_MSG instead of printing them
-
 
 ## 0.5.0 - 2026-10-12
 
@@ -376,7 +382,6 @@
 
 - The error tests check the type and the message; AudCacheUsage and AudNodeMessage get their landmarks
 
-
 ## 0.4.0 - 2026-10-09
 
 ### Changed
@@ -411,7 +416,6 @@
 - Refuse descriptors without parameter or string ids
 
 - Add AudHost and the asset table of the graph document on the Dart side
-
 
 ## 0.2.0 - 2026-10-08
 
