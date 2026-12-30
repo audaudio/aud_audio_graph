@@ -539,6 +539,17 @@ AUD_EXPORT int32_t aud_graph_send_event(AudGraph* graph, int32_t node,
 AUD_EXPORT int32_t aud_graph_cancel(AudGraph* graph, int32_t node,
                                     uint32_t id);
 
+// [control, one producer] Ends the running notes the engine delivered to event
+// input `port` of `node`, with one note off each in the block that takes the
+// call; the notes of the other inputs go on. It has its place among the
+// events: a note on sent before it for the next block ends too, one sent after
+// it goes on. What waits for its time stays; aud_graph_cancel takes that back.
+// AUD_ERROR_INVALID_ARGUMENT for the graph itself and an input the node does
+// not have, AUD_ERROR_STATE for a node that has not been committed,
+// AUD_ERROR_RETIRED for a removed node, AUD_ERROR_QUEUE_FULL.
+AUD_EXPORT int32_t aud_graph_close_notes(AudGraph* graph, int32_t node,
+                                         uint32_t port);
+
 // [control] Applies a string setting on the calling thread; returns AUD_OK,
 // an error code, or the id (> 0) of a load the node started on a worker
 // (ticket 25; see Loads). A node that loads on the calling thread may

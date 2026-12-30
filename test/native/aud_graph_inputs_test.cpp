@@ -430,3 +430,118 @@ AUD_TEST(a_removed_connection_closes_what_a_parked_node_waits_for) {
   // The four that waited and one note off for 62.
   AUD_CHECK(g_lastPreset->events == before + 5);
 }
+
+// ############################################################################
+// The call that closes an input
+
+AUD_TEST(close_notes_ends_the_notes_of_one_input) {
+  InputsFixture i;
+  i.send(noteOn(60, 100, 1));
+  i.send(noteOn(60, 100, 2));
+  i.send(noteOn(64, 100, 2));
+  i.render();
+  AUD_CHECK(aud_graph_close_notes(i.f.graph, i.node, 2) == AUD_OK);
+  AUD_CHECK(i.render() == Arrived({{2, off(60)}, {2, off(64)}}));
+  // Once: nothing runs there any more.
+  AUD_CHECK(aud_graph_close_notes(i.f.graph, i.node, 2) == AUD_OK);
+  AUD_CHECK(i.render().empty());
+  // Input 1 still holds its note.
+  AUD_CHECK(aud_graph_close_notes(i.f.graph, i.node, 1) == AUD_OK);
+  AUD_CHECK(i.render() == Arrived({{1, off(60)}}));
+}
+
+AUD_TEST(close_notes_works_at_every_node) {
+  Fixture f;
+  const int32_t recorder = f.node("aud.test.recorder");
+  f.commit([&] { f.connect(recorder, AUD_GRAPH_NODE); });
+  aud_graph_start(f.graph);
+  const AudEvent played = noteOn(60);
+  aud_graph_send_event(f.graph, recorder, &played, nullptr, 0);
+  f.render(64);
+  AUD_CHECK(aud_graph_close_notes(f.graph, recorder, 0) == AUD_OK);
+  f.render(64);
+  AUD_CHECK(g_records.size() == 2 && g_records[1].word0 == off(60));
+}
+
+AUD_TEST(close_notes_has_its_place_among_the_events) {
+  InputsFixture i;
+  const auto close = [&] {
+    AUD_CHECK(aud_graph_close_notes(i.f.graph, i.node, 3) == AUD_OK);
+  };
+  // All in one block: what was sent before the call ends, what comes after it
+  // goes on, and another input is left alone.
+  i.send(noteOn(60, 100, 3));
+  i.send(noteOn(60, 100, 4));
+  close();
+  i.send(noteOn(64, 100, 3));
+  AUD_CHECK(i.render() ==
+            Arrived({{3, on(60)}, {3, off(60)}, {4, on(60)}, {3, on(64)}}));
+  // A running note that is struck again before the call ends behind that.
+  i.send(noteOff(64, 3));
+  i.send(noteOn(64, 100, 3));
+  close();
+  AUD_CHECK(i.render() ==
+            Arrived({{3, off(64)}, {3, on(64)}, {3, off(64)}}));
+  // One that ends before the call gets no second note off.
+  i.send(noteOn(65, 100, 3));
+  i.render();
+  i.send(noteOff(65, 3));
+  close();
+  AUD_CHECK(i.render() == Arrived({{3, off(65)}}));
+  i.send(noteOn(66, 100, 3));
+  i.send(noteOff(66, 3));
+  close();
+  AUD_CHECK(i.render() == Arrived({{3, on(66)}, {3, off(66)}}));
+  // The call is followed by the same note.
+  i.send(noteOn(67, 100, 3));
+  i.render();
+  close();
+  i.send(noteOn(67, 100, 3));
+  AUD_CHECK(i.render() == Arrived({{3, off(67)}, {3, on(67)}}));
+}
+
+AUD_TEST(close_notes_leaves_what_waits) {
+  InputsFixture i;
+  // The blocks begin at 64, 128 and 192.
+  const AudTimestamp inBlock = atSample(80);
+  const AudTimestamp later = atSample(200);
+  i.send(noteOn(60, 100, 3), &inBlock);
+  i.send(noteOn(62, 100, 3), &later, 7);
+  i.send(noteOn(64, 100, 3), &later);
+  AUD_CHECK(aud_graph_close_notes(i.f.graph, i.node, 3) == AUD_OK);
+  AUD_CHECK(i.render() == Arrived({{3, on(60)}}));
+  // What waits is taken back by its id; the call ends what sounds.
+  AUD_CHECK(aud_graph_cancel(i.f.graph, i.node, 7) == AUD_OK);
+  AUD_CHECK(aud_graph_close_notes(i.f.graph, i.node, 3) == AUD_OK);
+  AUD_CHECK(i.render() == Arrived({{3, off(60)}}));
+  AUD_CHECK(i.render() == Arrived({{3, on(64)}}));
+}
+
+AUD_TEST(close_notes_refuses_what_it_cannot_close) {
+  Fixture f(0, 1, 256, [](AudGraphConfig& c) { c.event_queue_capacity = 4; });
+  const int32_t node = f.node("aud.test.inputs");
+  AUD_CHECK(aud_graph_close_notes(nullptr, node, 0) == AUD_ERROR_INVALID_ARGUMENT);
+  AUD_CHECK(aud_graph_close_notes(f.graph, AUD_GRAPH_NODE, 0) ==
+            AUD_ERROR_INVALID_ARGUMENT);
+  AUD_CHECK(aud_graph_close_notes(f.graph, 42, 0) == AUD_ERROR_NOT_FOUND);
+  AUD_CHECK(aud_graph_close_notes(f.graph, node, 0) == AUD_ERROR_STATE);
+  f.commit([] {});
+  AUD_CHECK(aud_graph_close_notes(f.graph, node, 8) == AUD_ERROR_INVALID_ARGUMENT);
+  int32_t result = AUD_OK;
+  for (int n = 0; n < 100 && result == AUD_OK; ++n) {
+    result = aud_graph_close_notes(f.graph, node, 7);
+  }
+  AUD_CHECK(result == AUD_ERROR_QUEUE_FULL);
+  aud_graph_start(f.graph);
+  f.render(64);
+  f.commit([&] { aud_graph_remove_node(f.graph, node); });
+  AUD_CHECK(aud_graph_close_notes(f.graph, node, 0) == AUD_ERROR_RETIRED);
+}
+
+AUD_TEST(close_notes_closes_what_a_parked_node_waits_for) {
+  ParkedFixture p;
+  p.sendWhileParked(p.node, {noteOn(60), noteOn(62)});
+  AUD_CHECK(aud_graph_close_notes(p.f.graph, p.node, 0) == AUD_OK);
+  p.f.render(64);
+  AUD_CHECK(p.held() == 0 && g_lastPreset->events == 4);
+}

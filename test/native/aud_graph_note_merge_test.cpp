@@ -9,11 +9,13 @@
 // say the same -, then the node between its sources and a recorder.
 
 #include <algorithm>
+#include <atomic>
 #include <cstdint>
 #include <map>
 #include <random>
 #include <set>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "aud_audio_graph.h"
@@ -727,6 +729,40 @@ AUD_TEST(note_merge_loses_no_tone_of_another_input_with_a_source) {
   AUD_CHECK(m.render() == Words({off(64), off(60)}));
 }
 
+AUD_TEST(note_merge_loses_no_tone_of_another_input_with_a_connection) {
+  MergeFixture m;
+  const int32_t emitter = m.f.node("aud.test.emitter");
+  m.f.commit([&] { aud_graph_connect_events(m.f.graph, emitter, 0, m.merge, 1); });
+  // Input 1 holds 60 and 64, the emitter at input 2 holds 64 and 67.
+  m.send(0, on(60));
+  m.send(0, on(64));
+  m.render();
+  for (const uint32_t key : {64u, 67u}) {
+    const AudEvent event = noteOn(key);
+    aud_graph_send_event(m.f.graph, emitter, &event, nullptr, 0);
+  }
+  AUD_CHECK(m.render() == Words({made(64), on(64), on(67)}));
+  m.f.commit([&] {
+    aud_graph_disconnect_events(m.f.graph, emitter, 0, m.merge, 1);
+  });
+  AUD_CHECK(m.render() == Words({made(67)}));
+  m.send(0, off(64));
+  m.send(0, off(60));
+  AUD_CHECK(m.render() == Words({off(64), off(60)}));
+}
+
+AUD_TEST(note_merge_ends_what_one_input_held_on_a_call) {
+  MergeFixture m;
+  m.send(0, on(60));
+  m.send(1, on(60));
+  m.send(1, on(64));
+  m.render();
+  AUD_CHECK(aud_graph_close_notes(m.f.graph, m.merge, 1) == AUD_OK);
+  AUD_CHECK(m.render() == Words({made(64)}));
+  AUD_CHECK(aud_graph_close_notes(m.f.graph, m.merge, 0) == AUD_OK);
+  AUD_CHECK(m.render() == Words({made(60)}));
+}
+
 AUD_TEST(note_merge_holds_as_many_notes_as_the_engine_tracks) {
   MergeFixture m;
   // Behind the node every tone is one note: 128 keys of one channel, held by
@@ -781,4 +817,179 @@ AUD_TEST(note_merge_keeps_the_frame_of_a_note_in_front_of_latency) {
     AUD_CHECK(heard() ==
               std::vector<Heard>({{1000 - kTestLatency, on(60)}}));
   }
+}
+
+// ............................................................................
+// Notes, switches and edits of the graph at random
+
+namespace {
+
+// Eight sources of a merge: nodes in front at inputs 1 to 4, event sources at 5
+// and 6, the control side at 7 and 8. Each step plays, or changes the switch or
+// the graph.
+struct Players {
+  MergeFixture m;
+  std::mt19937 random;
+  int32_t nodes[4];
+  bool connected[4] = {true, true, true, true};
+  AudEventSource* sources[2];
+
+  explicit Players(uint32_t seed) : random(seed) {
+    for (int32_t& node : nodes) node = m.f.node("aud.test.emitter");
+    m.f.commit([&] {
+      for (uint32_t k = 0; k < 4; ++k) connect(k);
+    });
+    for (uint32_t k = 0; k < 2; ++k) {
+      sources[k] =
+          makeSource(m.f, m.merge, AUD_SOURCE_TIMING_IMMEDIATE, 0, 0, 4 + k);
+    }
+    m.f.render(64);
+  }
+
+  uint32_t below(uint32_t n) { return static_cast<uint32_t>(random() % n); }
+
+  void connect(uint32_t k) {
+    aud_graph_connect_events(m.f.graph, nodes[k], 0, m.merge, k);
+  }
+
+  // Plays a source; one the queue refuses is not played.
+  void play(uint32_t input) {
+    const uint32_t channel = below(2);
+    const uint32_t key = 60 + below(5);
+    const uint32_t word = below(40) == 0 ? ccWord(123, 0, channel)
+                          : below(2) == 0 ? on(key, channel)
+                                          : off(key, channel);
+    if (input >= 4 && input < 6) {
+      pushWord(sources[input - 4], word);
+      return;
+    }
+    AudEvent event = aud_event_ump(&word, 1, 0, input < 4 ? 0 : input);
+    const AudTimestamp at =
+        atSample(aud_graph_sample_position(m.f.graph) + below(300));
+    aud_graph_send_event(m.f.graph, input < 4 ? nodes[input] : m.merge, &event,
+                         input < 4 || below(2) == 0 ? nullptr : &at,
+                         1 + below(3));
+  }
+
+  void step() {
+    const uint32_t k = below(4);
+    switch (below(24)) {
+      case 0:  // a connection comes or goes
+        m.f.commit([&] {
+          if (connected[k]) {
+            aud_graph_disconnect_events(m.f.graph, nodes[k], 0, m.merge, k);
+          } else {
+            connect(k);
+          }
+          connected[k] = !connected[k];
+        });
+        break;
+      case 1:  // another node takes the place of one in front
+        m.f.commit([&] {
+          aud_graph_remove_node(m.f.graph, nodes[k]);
+          nodes[k] = m.f.node("aud.test.emitter");
+          connect(k);
+          connected[k] = true;
+        });
+        break;
+      case 2:
+        aud_event_source_release(sources[below(2)]);
+        break;
+      case 3:
+        aud_graph_close_notes(m.f.graph, m.merge, below(8));
+        break;
+      case 4:
+        aud_graph_set_param(m.f.graph, m.merge, AUD_NOTE_MERGE_PARAM_RETRIGGER,
+                            static_cast<float>(below(4)), 0);
+        break;
+      case 5:
+        aud_graph_cancel(m.f.graph, m.merge, 1 + below(3));
+        break;
+      default:
+        play(below(8));
+    }
+  }
+
+  // Every source goes, each the way it can.
+  void finish() {
+    m.f.commit([&] {
+      for (uint32_t k = 0; k < 4; ++k) {
+        if (k % 2 == 0) {
+          aud_graph_remove_node(m.f.graph, nodes[k]);
+        } else {
+          aud_graph_disconnect_events(m.f.graph, nodes[k], 0, m.merge, k);
+        }
+      }
+    });
+    aud_event_source_release(sources[0]);
+    aud_graph_destroy_event_source(m.f.graph, sources[1]);
+    const auto send = [](const std::function<int32_t()>& call) {
+      while (call() == AUD_ERROR_QUEUE_FULL) std::this_thread::yield();
+    };
+    send([&] { return aud_graph_cancel(m.f.graph, m.merge, 0); });
+    send([&] { return aud_graph_close_notes(m.f.graph, m.merge, 6); });
+    send([&] { return aud_graph_close_notes(m.f.graph, m.merge, 7); });
+  }
+};
+
+}  // namespace
+
+AUD_TEST(note_merge_leaves_no_tone_open) {
+  uint32_t mostOpen = 0;
+  for (uint32_t seed = 1; seed <= 20; ++seed) {
+    Players p(seed);
+    Behind behind;
+    const auto render = [&] {
+      p.m.render();
+      for (const Record& r : g_records) behind.hear(r.word0, r.word1);
+    };
+    for (uint32_t block = 0; block < 500; ++block) {
+      const uint32_t steps = p.below(6);
+      for (uint32_t i = 0; i < steps; ++i) p.step();
+      if (p.below(100) == 0) {
+        aud_graph_stop(p.m.f.graph);
+        aud_graph_start(p.m.f.graph);
+      }
+      render();
+      mostOpen = std::max(mostOpen, static_cast<uint32_t>(behind.tones.size()));
+      p.m.f.takeAll();
+    }
+    p.finish();
+    for (int i = 0; i < 10; ++i) render();
+    AUD_CHECK(behind.tones.empty());
+  }
+  AUD_CHECK(mostOpen > 5);
+}
+
+AUD_TEST(note_merge_takes_edits_while_notes_are_held) {
+  Players p(99);
+  std::atomic<bool> stop{false};
+  std::atomic<uint32_t> blocks{0};
+  g_records.clear();
+  std::thread stream([&] {
+    while (!stop.load(std::memory_order_acquire)) {
+      p.m.f.render(64);
+      blocks.fetch_add(1, std::memory_order_release);
+    }
+  });
+  const auto wait = [&](uint32_t count) {
+    const uint32_t until = blocks.load(std::memory_order_acquire) + count;
+    while (blocks.load(std::memory_order_acquire) < until) {
+      std::this_thread::yield();
+    }
+  };
+  for (uint32_t i = 0; i < 6000; ++i) {
+    p.step();
+    if (i % 8 == 0) wait(1);
+    p.m.f.take();
+  }
+  // What was sent ahead has sounded: at most 300 frames.
+  wait(10);
+  p.finish();
+  wait(10);
+  stop.store(true, std::memory_order_release);
+  stream.join();
+  Behind behind;
+  for (const Record& r : g_records) behind.hear(r.word0, r.word1);
+  AUD_CHECK(g_records.size() > 1000 && behind.tones.empty());
 }

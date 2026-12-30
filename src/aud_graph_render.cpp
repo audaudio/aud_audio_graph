@@ -1488,8 +1488,8 @@ void drainParams(AudGraph* graph) {
 }
 
 // Pops the commands of the block: transport requests apply at once so
-// that the block's segments reflect them; events and cancellations wait
-// in their order until the transport of the block is known.
+// that the block's segments reflect them; events, cancellations and
+// closings wait in their order until the transport of the block is known.
 void drainCommands(AudGraph* graph) {
   uint32_t budget = graph->config.max_events_per_block;
   graph->numPopped = 0;
@@ -1540,7 +1540,8 @@ void deliverDeferred(AudGraph* graph) {
   }
 }
 
-// Places the popped events and applies the cancellations in their order.
+// Places the popped events, applies the cancellations and closes the inputs
+// in their order.
 void deliverPopped(AudGraph* graph) {
   for (uint32_t i = 0; i < graph->numPopped; ++i) {
     const Command& command = graph->popped[i];
@@ -1548,6 +1549,10 @@ void deliverPopped(AudGraph* graph) {
       releaseScheduled(graph,
                        graph->scheduler.cancel(command.instance, command.id,
                                                releaseRemoved, graph));
+    } else if (command.kind == CommandKind::closeNotes) {
+      if (graph->current != nullptr && acceptsEvents(command.instance)) {
+        closeInput(graph, command.instance, command.event.port);
+      }
     } else if (!deliverEvent(graph, command) && command.reserved) {
       releaseScheduled(graph, 1);
     }

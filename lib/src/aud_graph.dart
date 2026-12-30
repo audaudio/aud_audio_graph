@@ -267,6 +267,16 @@ abstract interface class AudGraph implements AudGraphClient {
   /// 0, or every waiting event without both.
   void cancel({AudNode? node, int id = 0});
 
+  /// Ends the notes that sound at the event input [port] of [node], each with
+  /// one note off; the notes of its other inputs go on. The call has its place
+  /// among the events sent: a note sent before it for the next block ends too,
+  /// one sent after it goes on. What waits for its time stays; [cancel] takes
+  /// that back. Throws an [AudGraphException]: `AUD_ERROR_STATE` for a node
+  /// that has not been committed, `AUD_ERROR_RETIRED` for a removed one,
+  /// `AUD_ERROR_INVALID_ARGUMENT` for [io] or a port beyond the node's event
+  /// inputs.
+  void closeNotes(AudNode node, {int port = 0});
+
   // ...........................................................................
   // Event sources (interop-003, midi-003, ticket 26)
 

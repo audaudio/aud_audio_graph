@@ -603,6 +603,14 @@ class AudGraphFfi implements AudGraph {
     'cancel events',
   );
 
+  /// Ends the notes that sound at the event input [port] of [node];
+  /// [AudGraph.closeNotes] says which and what throws.
+  @override
+  void closeNotes(AudNode node, {int port = 0}) => AudGraphException.check(
+    bindings.aud_graph_close_notes(_pointer, node.handle, port),
+    'close the notes of ${node.name}',
+  );
+
   // ...........................................................................
   // Event sources (ticket 26)
 

@@ -92,10 +92,10 @@ struct Program;
 // ............................................................................
 // Commands (interop-002)
 
-enum class CommandKind : uint32_t { event, cancel, transport };
+enum class CommandKind : uint32_t { event, cancel, closeNotes, transport };
 
-// A command of the event queue: an event with its time, a cancellation or
-// a transport request.
+// A command of the event queue: an event with its time, a cancellation, the
+// closing of the event input `event.port` names, or a transport request.
 struct Command {
   CommandKind kind = CommandKind::event;
   NodeInstance* instance = nullptr;  // resolved on the control thread
