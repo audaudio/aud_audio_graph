@@ -6,8 +6,9 @@
 
 - Close the notes of one event input of a node
 
-A released event source ends the notes of its own input only
-Prove notes at several event inputs of one node
+### Removed
+
+- Hand on the note offs of every removed node
 
 ## 1.5.0 - 2026-12-27
 

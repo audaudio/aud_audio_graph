@@ -351,6 +351,46 @@ inline const AudNodeDescriptor kEmitterDescriptor = {
     &kEmitterVTable,
 };
 
+// aud.test.listener: the emitter with an audio input and a silent output, a
+// node between audio and events.
+inline void listenerProcess(void* instance, const AudProcessContext* context) {
+  emitterProcess(instance, context);
+  std::memset(context->outputs[0].channels[0], 0,
+              sizeof(float) * context->frames);
+}
+
+inline const AudNodeVTable kListenerVTable = {
+    sizeof(AudNodeVTable), emitterCreate, emitterDestroy,  delayPrepare,
+    delayReset,            delaySetParam, listenerProcess, nullptr,
+    nullptr,               nullptr,       nullptr,         nullptr,
+};
+
+inline const AudNodeDescriptor kListenerDescriptor = {
+    sizeof(AudNodeDescriptor),
+    AUD_ABI_VERSION_MAJOR,
+    AUD_ABI_VERSION_MINOR,
+    1,
+    "aud.test.listener",
+    "Listener",
+    "Test",
+    AUD_NODE_CAP_VARIABLE_BLOCK | AUD_NODE_CAP_EVENTS |
+        AUD_NODE_CAP_EVENT_OUTPUT,
+    0,
+    1,
+    1,
+    kMonoIn,
+    kMonoOut,
+    1,
+    1,
+    kEventIn,
+    kEventOut,
+    0,
+    0,
+    nullptr,
+    nullptr,
+    &kListenerVTable,
+};
+
 // aud.test.preset (ticket 20): two parameters, two string settings and a
 // state blob - what a preset and the headless host touch. The state is an
 // internal offset, not a parameter, as the host's convention asks. Its
@@ -385,6 +425,8 @@ struct Preset {
   std::atomic<int> overlaps{0};
   // How long a state call takes, so that blocks render while it runs.
   int64_t stateCallNs = 0;
+  // Runs inside a state call, e.g. to render a block while it runs.
+  std::function<void()> duringStateCall;
 };
 
 inline Preset* presetOf(void* instance) { return static_cast<Preset*>(instance); }
@@ -448,6 +490,7 @@ inline int32_t presetSetString(void* instance, uint32_t key, const char* value) 
 }
 inline void presetHold(Preset* p) {
   if (p->inProcess.load(std::memory_order_seq_cst)) p->overlaps += 1;
+  if (p->duringStateCall) p->duringStateCall();
   if (p->stateCallNs == 0) return;
   const auto until = std::chrono::steady_clock::now() +
                      std::chrono::nanoseconds(p->stateCallNs);
@@ -677,6 +720,7 @@ struct Fixture {
     host->register_node_type(host->host, &kDelayDescriptor);
     host->register_node_type(host->host, &kFixedDescriptor);
     host->register_node_type(host->host, &kEmitterDescriptor);
+    host->register_node_type(host->host, &kListenerDescriptor);
     host->register_node_type(host->host, &kPresetDescriptor);
     host->register_node_type(host->host, &kAllocatorDescriptor);
     host->register_node_type(host->host, &kInfiniteDescriptor);

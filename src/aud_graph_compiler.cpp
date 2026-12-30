@@ -239,6 +239,38 @@ class Compiler {
       if (from == nodeIndex_.end() || to == nodeIndex_.end()) continue;
       link(readerVertex_[from->second], writerVertex_[to->second]);
     }
+    linkRetiringEmitters();
+  }
+
+  // A retiring emitter runs before the nodes it still hands note offs to:
+  // behind them, what it emits would reach nobody (see buildRoutes). A route
+  // that new connections turned into a cycle gives no order.
+  void linkRetiringEmitters() {
+    for (const EventEdgeId& id : graph_->zombieEventEdges) {
+      const auto from = nodeIndex_.find(id.from);
+      const auto to = nodeIndex_.find(id.to);
+      if (from == nodeIndex_.end() || to == nodeIndex_.end()) continue;
+      if (!instanceAt(from->second)->retired) continue;
+      const uint32_t emitter = readerVertex_[from->second];
+      const uint32_t target = writerVertex_[to->second];
+      if (!reaches(target, emitter)) link(emitter, target);
+    }
+  }
+
+  // Whether a path of links leads from one vertex to another.
+  bool reaches(uint32_t from, uint32_t to) const {
+    std::vector<bool> seen(vertices_.size(), false);
+    std::vector<uint32_t> open = {from};
+    while (!open.empty()) {
+      const uint32_t v = open.back();
+      open.pop_back();
+      if (v == to) return true;
+      if (seen[v]) continue;
+      seen[v] = true;
+      const auto& next = vertices_[v].successors;
+      open.insert(open.end(), next.begin(), next.end());
+    }
+    return false;
   }
 
   Vertex vertex(uint32_t node, bool writer) const {

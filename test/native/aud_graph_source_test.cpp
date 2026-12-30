@@ -727,6 +727,47 @@ AUD_TEST(retiring_emitters_keep_their_routes_to_living_nodes) {
   AUD_CHECK(g_records.size() == 1);  // the recorder's own closing only
 }
 
+AUD_TEST(a_retiring_emitter_runs_before_the_nodes_it_plays) {
+  // The emitter is younger than its target: without a connection of the
+  // topology between them the older node would run first, and the note off
+  // the emitter hands on would be lost.
+  Fixture f;
+  const int32_t recorder = f.node("aud.test.recorder");
+  const int32_t emitter = f.node("aud.test.emitter");
+  f.commit([&] {
+    f.connect(recorder, AUD_GRAPH_NODE);
+    aud_graph_connect_events(f.graph, emitter, 0, recorder, 0);
+  });
+  aud_graph_start(f.graph);
+  const AudEvent on = noteOn(60);
+  aud_graph_send_event(f.graph, emitter, &on, nullptr, 0);
+  f.render(256);
+  f.commit([&] { aud_graph_remove_node(f.graph, emitter); });
+  f.render(256);
+  AUD_CHECK(g_records.size() == 2 && isNoteOff(g_records.back()));
+}
+
+AUD_TEST(a_route_of_a_retiring_emitter_refuses_no_connection) {
+  // `through` feeds the emitter with audio, which fades out for a while after
+  // the emitter was removed. A new connection from the target of the emitter
+  // to `through` closes a circle with it; the transaction is taken all the
+  // same.
+  Fixture f;
+  const int32_t through = f.node("aud.test.listener");
+  const int32_t emitter = f.node("aud.test.listener");
+  const int32_t target = f.node("aud.test.listener");
+  f.commit([&] {
+    f.connect(through, emitter);
+    f.connect(target, AUD_GRAPH_NODE);
+    aud_graph_connect_events(f.graph, emitter, 0, target, 0);
+  });
+  aud_graph_start(f.graph);
+  f.render(64);
+  AUD_CHECK(f.commit([&] { aud_graph_remove_node(f.graph, emitter); }) > 0);
+  AUD_CHECK(f.commit([&] { f.connect(target, through); }) > 0);
+  AUD_CHECK(f.render(64) == AUD_OK);
+}
+
 AUD_TEST(a_route_the_transaction_disconnected_does_not_survive_the_emitter) {
   Fixture f;
   const int32_t emitter = f.node("aud.test.emitter");
