@@ -374,13 +374,15 @@ struct Edge {
   std::atomic<bool> inactive{false};
 };
 
-// An event input that lost a connection while its node stays: the engine
-// closes the notes the node got there.
+// An event connection that went while its target stays: the engine closes the
+// notes the target got at that input.
 struct DisconnectedInput {
-  int32_t node = 0;
-  uint32_t port = 0;
+  EventEdgeId id;         // `from` is kEmitterGone once no node has it any more
   uint32_t revision = 0;  // of the program that brings it
 };
+
+// The emitter of a removed connection that can not be made again.
+constexpr int32_t kEmitterGone = -1;
 
 // The topology the control thread edits.
 struct Topology {
@@ -626,8 +628,9 @@ struct AudGraph {
   // only these become routes of a retiring emitter, one the transaction
   // disconnected itself does not (ticket 26).
   std::vector<aud::EventEdgeId> workingDroppedEvents;
-  // The inputs that lost a connection, until the program that brought them
-  // is adopted: a pending program another one replaces takes none along.
+  // The connections that went, until the program that brought them is adopted
+  // - a pending program another one replaces takes none along - or until they
+  // are made again before that.
   std::vector<aud::DisconnectedInput> disconnected;
   bool transactionOpen = false;
   uint32_t nextRevision = 1;

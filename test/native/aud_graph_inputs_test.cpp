@@ -383,6 +383,13 @@ struct EmittersFixture {
     });
   }
 
+  int32_t connect(uint32_t emitter, uint32_t port) {
+    return f.commit([&] {
+      AUD_CHECK(aud_graph_connect_events(f.graph, emitters[emitter], 0, node,
+                                         port) == AUD_OK);
+    });
+  }
+
   std::vector<Seen> render(uint32_t blocks = 1) {
     g_records.clear();
     for (uint32_t i = 0; i < blocks; ++i) f.render(64);
@@ -438,28 +445,78 @@ AUD_TEST(removed_connections_close_when_their_program_is_skipped) {
   // only, which also closes what the first ones disconnected.
   s.disconnect(0, 2);
   s.disconnect(1, 4);
-  s.f.commit([&] {
-    aud_graph_connect_events(s.f.graph, s.emitters[0], 0, s.node, 2);
-  });
+  s.f.commit([] {});
   AUD_CHECK(sorted(s.render()) ==
             Notes({{2, 0, false, 60}, {4, 0, false, 64}}));
-  // The connection made again plays, and no later program closes it.
+  // A connection made again plays, and no later program closes it.
+  s.connect(0, 2);
   s.play(0, noteOn(65));
   AUD_CHECK(s.render() == Notes({{2, 0, true, 65}}));
   s.f.commit([] {});
   AUD_CHECK(s.render(2).empty());
 }
 
-AUD_TEST(removed_connections_are_kept_once_per_input) {
+AUD_TEST(a_connection_made_again_before_the_next_block_was_never_gone) {
+  EmittersFixture s;
+  s.play(0, noteOn(60));
+  s.render();
+  s.disconnect(0, 2);
+  s.connect(0, 2);
+  AUD_CHECK(s.render(2).empty());
+  s.play(0, noteOff(60));
+  AUD_CHECK(s.render() == Notes({{2, 0, false, 60}}));
+  // Removed once more behind that, it is gone.
+  s.play(0, noteOn(62));
+  s.render();
+  s.disconnect(0, 2);
+  s.connect(0, 2);
+  s.disconnect(0, 2);
+  AUD_CHECK(s.render() == Notes({{2, 0, false, 62}}));
+  // With a block in between it was gone, and nothing closes twice.
+  s.connect(0, 2);
+  s.play(0, noteOn(64));
+  s.render();
+  s.disconnect(0, 2);
+  AUD_CHECK(s.render() == Notes({{2, 0, false, 64}}));
+  s.connect(0, 2);
+  AUD_CHECK(s.render(2).empty());
+}
+
+AUD_TEST(a_connection_made_again_hides_no_other_that_went) {
+  EmittersFixture s(2);
+  s.play(0, noteOn(60));
+  s.play(1, noteOn(64));
+  s.render();
+  // Both lead into one input; only one of them comes back.
+  s.disconnect(0, 2);
+  s.disconnect(1, 2);
+  s.connect(0, 2);
+  AUD_CHECK(sorted(s.render()) ==
+            Notes({{2, 0, false, 60}, {2, 0, false, 64}}));
+}
+
+AUD_TEST(removed_connections_do_not_pile_up_without_a_block) {
   // No block renders, so that no program is ever adopted.
   EmittersFixture s;
   for (int i = 0; i < 50; ++i) {
     s.disconnect(0, 2);
-    s.f.commit([&] {
-      aud_graph_connect_events(s.f.graph, s.emitters[0], 0, s.node, 2);
-    });
+    s.connect(0, 2);
   }
-  s.disconnect(1, 4);
+  AUD_CHECK(s.f.graph->disconnected.empty());
+  // Emitters that come and go leave one entry at the input they led to.
+  for (int i = 0; i < 50; ++i) {
+    const int32_t emitter = s.f.node("aud.test.emitter");
+    const auto route = [&](bool connect) {
+      const auto call =
+          connect ? aud_graph_connect_events : aud_graph_disconnect_events;
+      s.f.commit([&] { call(s.f.graph, emitter, 0, s.node, 4); });
+    };
+    route(true);
+    route(false);
+    s.f.commit([&] { aud_graph_remove_node(s.f.graph, emitter); });
+  }
+  AUD_CHECK(s.f.graph->disconnected.size() == 1);
+  s.disconnect(0, 2);
   AUD_CHECK(s.f.graph->disconnected.size() == 2);
   s.render();
   s.f.commit([] {});

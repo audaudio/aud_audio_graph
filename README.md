@@ -130,8 +130,9 @@ The engine behind `src/aud_audio_graph.h`, built on the contracts of
   adopts it at the next block start and acknowledges the revision. Removed
   connections fade out over 5 ms, new ones fade in, removed nodes render
   their tail (at most 10 s) before they are freed. A removed event
-  connection ends the notes at the input of the node it led to; that of a removed
-  node stays until the node has handed on its note offs.
+  connection ends the notes at the input of the node it led to, unless it is
+  made again before the next block; that of a removed node stays until the node
+  has handed on its note offs.
 - The realtime contract (interop-002): a parameter queue and an event queue
   with fixed capacities that refuse instead of dropping, a per-block budget,
   a time-ordered scheduler with a 10 s lookahead for events in sample, host

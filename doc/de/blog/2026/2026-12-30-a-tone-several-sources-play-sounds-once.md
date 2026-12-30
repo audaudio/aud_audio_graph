@@ -54,7 +54,8 @@ found in the LICENSE file in the root of this package.
 - `aud_graph_close_notes` beendet, was an einem Eingang klingt, an seinem Platz
   zwischen den Events. Was auf seine Zeit wartet, bleibt
 - Ein Programm, das ersetzt wird, bevor der Audio-Thread es sah, gibt seine
-  entfernten Verbindungen an das nächste weiter
+  entfernten Verbindungen an das nächste weiter. Eine, die inzwischen wieder
+  hergestellt ist, war für den Audio-Thread nie weg und beendet nichts
 
 ## Fehler am Weg
 

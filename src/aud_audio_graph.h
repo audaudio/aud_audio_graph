@@ -484,7 +484,10 @@ AUD_EXPORT int32_t aud_graph_connect_events(AudGraph* graph, int32_t from,
                                             uint32_t from_port, int32_t to,
                                             uint32_t to_port);
 
-// [control] Removes an event connection.
+// [control] Removes an event connection inside the open transaction. The notes
+// that sound at the input end with the next block, those of other connections to
+// the same input too: the engine knows the input a note came in on and not who
+// plays it. A connection made again before that block was never gone.
 AUD_EXPORT int32_t aud_graph_disconnect_events(AudGraph* graph, int32_t from,
                                                uint32_t from_port, int32_t to,
                                                uint32_t to_port);

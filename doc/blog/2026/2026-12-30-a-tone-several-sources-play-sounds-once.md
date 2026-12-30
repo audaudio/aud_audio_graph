@@ -51,7 +51,8 @@ found in the LICENSE file in the root of this package.
 - `aud_graph_close_notes` ends what sounds at one input, in its place among the
   events. What waits for its time stays
 - A program that is replaced before the audio thread saw it hands its removed
-  connections on to the next one
+  connections on to the next one. One that was made again meanwhile was never
+  gone for the audio thread, so it ends nothing
 
 ## Faults on the way
 

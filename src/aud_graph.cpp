@@ -514,14 +514,48 @@ void collect(AudGraph* graph) {
 }
 
 // Notes that an event input lost a connection with the program that is
-// published next, once per input.
+// published next, once per connection.
 void disconnectInput(AudGraph* graph, const EventEdgeId& id) {
   for (DisconnectedInput& input : graph->disconnected) {
-    if (input.node != id.to || input.port != id.toPort) continue;
+    if (!(input.id == id)) continue;
     input.revision = graph->nextRevision;
     return;
   }
-  graph->disconnected.push_back({id.to, id.toPort, graph->nextRevision});
+  graph->disconnected.push_back({id, graph->nextRevision});
+}
+
+// Forgets the connections that went and need no closing any more: the realtime
+// thread adopted a program without them, their target retired, or they were
+// made again before the realtime thread missed them. What went with an emitter
+// that is gone is kept once per input, so that a graph nobody renders keeps no
+// more of them than it has inputs.
+void forgetDisconnected(AudGraph* graph) {
+  const uint32_t adopted =
+      graph->adoptedRevision.load(std::memory_order_acquire);
+  const auto& events = graph->topology.events;
+  std::vector<DisconnectedInput> kept;
+  for (DisconnectedInput input : graph->disconnected) {
+    if (input.revision <= adopted) continue;
+    if (!isLive(instanceOf(graph, input.id.to))) continue;
+    if (std::find(events.begin(), events.end(), input.id) != events.end()) {
+      continue;
+    }
+    if (input.id.from != AUD_GRAPH_NODE &&
+        !isLive(instanceOf(graph, input.id.from))) {
+      input.id.from = kEmitterGone;
+      input.id.fromPort = 0;
+    }
+    const auto same = std::find_if(kept.begin(), kept.end(),
+                                   [&input](const DisconnectedInput& other) {
+                                     return other.id == input.id;
+                                   });
+    if (same == kept.end()) {
+      kept.push_back(input);
+    } else {
+      same->revision = std::max(same->revision, input.revision);
+    }
+  }
+  graph->disconnected = std::move(kept);
 }
 
 // Notes the event inputs whose connection the open transaction removed and
@@ -542,8 +576,8 @@ void noteDisconnected(AudGraph* graph) {
 }
 
 // Lists in a program the inputs that lost a connection and that the realtime
-// thread did not close yet; one whose node retired closes with the node. The
-// route of a retiring emitter that has no place in the order carries nothing any
+// thread did not close yet, each once; one whose node retired closes with the
+// node. The route of a retiring emitter that has no place in the order carries nothing any
 // more, so it counts as a removed connection.
 void listClosing(AudGraph* graph, Program* program) {
   auto& zombies = graph->zombieEventEdges;
@@ -552,19 +586,22 @@ void listClosing(AudGraph* graph, Program* program) {
                   zombies.end());
     disconnectInput(graph, id);
   }
-  auto& inputs = graph->disconnected;
-  const uint32_t adopted =
-      graph->adoptedRevision.load(std::memory_order_acquire);
-  inputs.erase(std::remove_if(inputs.begin(), inputs.end(),
-                              [graph, adopted](const DisconnectedInput& input) {
-                                return input.revision <= adopted ||
-                                       !isLive(instanceOf(graph, input.node));
-                              }),
-               inputs.end());
-  for (const DisconnectedInput& input : inputs) {
+  forgetDisconnected(graph);
+  auto& closing = program->closing;
+  for (const DisconnectedInput& input : graph->disconnected) {
+    const uint32_t port = input.id.toPort;
     for (uint32_t i = 0; i < program->nodes.size(); ++i) {
-      if (program->nodes[i].instance->handle != input.node) continue;
-      program->closing.push_back({i, input.port, input.revision});
+      if (program->nodes[i].instance->handle != input.id.to) continue;
+      const auto same = std::find_if(closing.begin(), closing.end(),
+                                     [i, port](const ClosingInput& other) {
+                                       return other.node == i &&
+                                              other.port == port;
+                                     });
+      if (same == closing.end()) {
+        closing.push_back({i, port, input.revision});
+      } else {
+        same->revision = std::max(same->revision, input.revision);
+      }
       break;
     }
   }

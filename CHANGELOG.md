@@ -14,6 +14,7 @@
 - End the notes of a route that became a circle
 - Count a note once in both kinds of MIDI
 - Play every event input of a node of a remote graph
+- End no note of a connection made again in time
 
 ### Removed
 
