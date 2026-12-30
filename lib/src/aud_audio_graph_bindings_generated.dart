@@ -71,11 +71,12 @@ external int aud_event_source_push(
 
 /// [any thread] Raises release: before the next drain the queue empties
 /// (note offs and controllers at offset 0, note ons dropped and counted)
-/// and the notes the target got at the input of the source close (note
-/// offs, then CC64 = 0 and CC66 = 0 on every group and channel the source
-/// delivered a sustain or soft pedal on); those at its other inputs go on.
-/// A queue that does not fit into one block's event table empties over the
-/// blocks it takes; the notes close once it is empty. Idempotent.
+/// and the notes of the source's event input close (note offs, then CC64 = 0
+/// and CC66 = 0 on every group and channel the source delivered a sustain or
+/// soft pedal on), also one that still waits for a target parked for a state
+/// call; the notes of the target's other inputs go on. A queue that does not fit
+/// into one block's event table empties over the blocks it takes; the notes
+/// close once it is empty. Idempotent.
 @ffi.Native<ffi.Void Function(ffi.Pointer<AudEventSource>)>()
 external void aud_event_source_release(ffi.Pointer<AudEventSource> source);
 
@@ -108,7 +109,9 @@ external int aud_graph_begin(ffi.Pointer<AudGraph> graph);
 
 /// [control, one producer] Cancels waiting events: those with `id`, or all
 /// of `node` when `id` is 0, or every waiting event when both are 0. An event
-/// with a time waits until the block of its time has begun.
+/// waits until the block its time lies in: sent before the call, it is taken
+/// back even when it is due in the very block that takes the call. An event
+/// without a time does not wait, it plays.
 @ffi.Native<ffi.Int32 Function(ffi.Pointer<AudGraph>, ffi.Int32, ffi.Uint32)>()
 external int aud_graph_cancel(ffi.Pointer<AudGraph> graph, int node, int id);
 
@@ -401,8 +404,9 @@ external int aud_graph_node_load_state(
 /// save_state as [offline]: while the graph runs, the node is parked for
 /// the call so that no realtime call of it overlaps - a block rendered
 /// meanwhile skips its process call and clears its outputs; its parameter
-/// changes, events and transport resets wait for its next block. Not
-/// running, the call goes straight through.
+/// changes, events and transport resets wait for its next block, which gets
+/// the events at its start in the order of their times. Not running, the call
+/// goes straight through.
 @ffi.Native<
   ffi.Int32 Function(
     ffi.Pointer<AudGraph>,
@@ -578,11 +582,11 @@ external double aud_graph_sample_rate(ffi.Pointer<AudGraph> graph);
 
 /// [control, one producer] Enqueues an event for `node` at `at` (NULL means
 /// the next block). The event's sample offset is ignored; its port names
-/// the event input. An `id` above zero lets the event be cancelled while it
-/// waits. AUD_ERROR_LOOKAHEAD beyond the lookahead, AUD_ERROR_CAPACITY when
-/// the scheduler is full - an event with a time holds its place from the
-/// enqueue until it leaves the scheduler, so a burst within one block
-/// cannot overrun it -, AUD_ERROR_STATE for a node that has not been
+/// the event input. An `id` above zero lets an event with a time be cancelled
+/// while it waits. AUD_ERROR_LOOKAHEAD beyond the lookahead,
+/// AUD_ERROR_CAPACITY when the scheduler is full - an event with a time holds
+/// its place from the enqueue until it leaves the scheduler, so a burst within
+/// one block cannot overrun it -, AUD_ERROR_STATE for a node that has not been
 /// committed, AUD_ERROR_RETIRED for a removed node.
 @ffi.Native<
   ffi.Int32 Function(

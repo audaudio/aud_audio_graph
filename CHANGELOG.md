@@ -10,8 +10,16 @@
 ### Fixed
 
 - Count a note once in both kinds of MIDI, so that none stays open
-- Take back an event also in the block it is due in
 - End the notes of a removed node whose route became a circle
+- End a running note before the one that strikes it again when its input closes
+
+## 1.6.1 - 2026-12-30
+
+### Fixed
+
+- Fix cancelling an event due in the block of the call
+- Fix the order of events that waited for a parked node
+- Fix a release that left a note of a parked node open
 
 ## 1.6.0 - 2026-12-30
 

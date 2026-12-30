@@ -92,7 +92,13 @@ struct Program;
 // ............................................................................
 // Commands (interop-002)
 
-enum class CommandKind : uint32_t { event, cancel, closeNotes, transport };
+enum class CommandKind : uint32_t {
+  event,
+  cancel,
+  closeNotes,
+  transport,
+  takenBack,  // an event a cancellation of the same block took back
+};
 
 // A command of the event queue: an event with its time, a cancellation, the
 // closing of the notes at the input `event.port`, or a transport request.
@@ -148,11 +154,16 @@ struct NoteTracker {
     count -= 1;
   }
 
+  // Whether two keys name one note: it is the same in both kinds of MIDI.
+  static bool isSame(uint32_t a, uint32_t b) {
+    return ((a ^ b) & 0x0FFFFFFFu) == 0;
+  }
+
  private:
   // The place of a note, or the first free one.
   uint32_t placeOf(uint32_t key) const {
     uint32_t place = 0;
-    while (place < count && ((notes[place] ^ key) & 0x0FFFFFFFu) != 0) ++place;
+    while (place < count && !isSame(notes[place], key)) ++place;
     return place;
   }
 };
@@ -521,19 +532,27 @@ struct TransportProvider {
 // ............................................................................
 // The per-block event table
 
+// The rank of an event among those of its node at one offset (interop-002).
+// What waited for a parked node goes before all of the block: its time came
+// in a block before.
+enum : uint32_t {
+  kRankWaited,
+  kRankNoteOff,  // the first of a pitch that sounds
+  kRankOther,
+  kRankNoteOn,  // and the note offs behind one
+};
+
 // An entry of the table, ordered by node, offset, rank, sequence and
 // arrival. Several paths add events of one sequence - every event of a
-// render request, the note offs that close the notes of a node, the
-// emitted events a parked node postpones, an event of the graph's event
-// output on two inputs of one node -; the place an event took in the
-// table keeps them in the order they came (ticket 37).
+// render request, the note offs that close the notes of a node, the events
+// that waited for a parked node, an event of the graph's event output on two
+// inputs of one node -; the place an event took in the table keeps them in
+// the order they came (ticket 37).
 struct BlockEvent {
   uint32_t node = 0;  // program node index
-  uint32_t rank = 0;  // note off 0, other 1, note on 2
+  uint32_t rank = kRankOther;
   uint64_t sequence = 0;
   uint32_t arrival = 0;  // the place in the table before the sort
-  // A closing of the input counts on this note off: no cancellation takes it.
-  bool settled = false;
   AudEvent event{};
 };
 
@@ -542,11 +561,11 @@ struct EmittedEvent {
   uint32_t next = UINT32_MAX;
 };
 
-// An event of a parked node, kept for the next block (ticket 20).
+// An event of a parked node, kept for the next block (ticket 20). Those of one
+// node stand in the order of their times.
 struct DeferredEvent {
   NodeInstance* instance = nullptr;
   AudEvent event{};
-  uint64_t sequence = 0;
 };
 
 struct NodeRange {

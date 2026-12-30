@@ -175,7 +175,8 @@ abstract interface class AudGraph implements AudGraphClient {
 
   /// The state blob of [node], whose type saves its state; throws an
   /// [AudGraphException] otherwise. While the graph runs, the node is
-  /// parked for the call: a block rendered meanwhile skips it.
+  /// parked for the call: a block rendered meanwhile skips it, and its events
+  /// wait for its next block, in the order of their times.
   Uint8List saveState(AudNode node);
 
   /// Restores the state blob [data] of [node], written by [version] of the
@@ -254,8 +255,8 @@ abstract interface class AudGraph implements AudGraphClient {
 
   /// Sends [event] to [node] at [at]; the event's port names the event
   /// input. [io] as the node sends the event through the graph's event
-  /// output to the nodes connected to it. An [id] above zero lets the event
-  /// be cancelled while it waits.
+  /// output to the nodes connected to it. An [id] above zero lets an event
+  /// with a time be cancelled while it waits.
   void sendEvent(
     AudNode node,
     AudEvent event, {
@@ -264,7 +265,10 @@ abstract interface class AudGraph implements AudGraphClient {
   });
 
   /// Cancels waiting events: those with [id], or all of [node] when [id] is
-  /// 0, or every waiting event without both.
+  /// 0, or every waiting event without both. An event waits until the block
+  /// its time lies in: sent before the call, it is taken back even when it is
+  /// due in the very block that takes the call. An event without a time does
+  /// not wait, it plays.
   void cancel({AudNode? node, int id = 0});
 
   /// Ends what sounds at the event input [port] of [node], with one note off

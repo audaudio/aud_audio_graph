@@ -1036,6 +1036,15 @@ AUD_TEST(messages_free_their_slots_on_every_path) {
   AUD_CHECK(send(f, echo, "/c") == AUD_OK);
   f.render(256);
   AUD_CHECK(replies(f).size() == 1);
+  // So does one that takes back a message due in the block of the call.
+  const AudTimestamp now = atSample(aud_graph_sample_position(f.graph) + 9);
+  AUD_CHECK(send(f, echo, "/now", {}, &now, 4) == AUD_OK);
+  AUD_CHECK(aud_graph_cancel(f.graph, echo, 4) == AUD_OK);
+  f.render(256);
+  AUD_CHECK(replies(f).empty());
+  AUD_CHECK(send(f, echo, "/c") == AUD_OK);
+  f.render(256);
+  AUD_CHECK(replies(f).size() == 1);
   // The retirement of the node gives the last one back.
   f.commit([&] { aud_graph_remove_node(f.graph, echo); });
   f.render(256);

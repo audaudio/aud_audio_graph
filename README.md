@@ -137,12 +137,15 @@ The engine behind `src/aud_audio_graph.h`, built on the contracts of
   with fixed capacities that refuse instead of dropping, a per-block budget,
   a time-ordered scheduler with a 10 s lookahead for events in sample, host
   or beat time, pre-delivery by the path latency, cancellation by id,
-  range of ids or node, late events played at the block start or dropped, the events of
-  one offset in the order they came - note offs first, note ons last -,
-  those of one render request too (ticket 37), running notes kept per event
-  input and closed on retirement, stop and reset, or for one input by
-  `aud_graph_close_notes`, lossy taps, a notification thread that wakes the
-  control thread.
+  range of ids or node of every event whose time has not come - one that is due in the
+  very block that takes the call too -, late events played at the block
+  start or dropped, the events of one offset in the order they came -
+  note offs first, note ons last -, those of one render request too
+  (ticket 37), running notes tracked per event input and closed on
+  retirement, stop and reset, when an event connection to their input is
+  removed and when the control thread closes an input
+  (`aud_graph_close_notes`), lossy taps, a notification thread that wakes
+  the control thread.
 - The lifecycle (lifecycle-001): created, prepared, running, suspended,
   stopped, disposed; a re-prepare for a new sample rate or block size.
 - Time (time-001): the stream's host times feed the filter of the core,
@@ -315,12 +318,12 @@ scheduler and before the host's events.
   the push; a note off that does not fit raises release.
 - `aud_event_source_release`, from any thread: before the next drain the
   queue empties - note offs and controllers at the block start, note ons
-  dropped and counted -, then the notes the target got at the input of the
-  source close and CC64 = 0 and CC66 = 0 lift the pedals the source
-  delivered; its other inputs go on. A removed target gets the
-  pedal offs with its note offs; the routes of a retiring node to living
-  nodes stay until it is done, so the note offs a pass-through node
-  forwards arrive downstream.
+  dropped and counted -, then the notes of the event input it plays close,
+  also one that still waits for a parked target, and CC64 = 0 and CC66 = 0
+  lift the pedals the source delivered; the notes of the target's other inputs
+  go on. A removed target gets the pedal offs with its note offs; the routes
+  of a retiring node to living nodes stay until it is done, so the note offs a
+  pass-through node forwards arrive downstream.
 - `aud_graph_destroy_event_source` retires the source; the realtime
   thread releases the notes and lets go at its next block
   (`AUD_NOTIFY_SOURCE_DONE`), `aud_graph_take_notifications` frees it. A
@@ -396,7 +399,8 @@ The C API `aud_host_*` runs a graph without Dart, as the plugin shells do
   `aud_host_render` and `aud_graph_render_host` hand the events the graph
   sends to its event input to the host and take a freewheel flag.
 - `aud_graph_node_save_state` and `aud_graph_node_load_state` park a node
-  of a running graph for the call.
+  of a running graph for the call; its events wait for its next block, in the
+  order of their times.
 
 Dart wraps it as `AudHost`; `AudGraph` has `saveState`, `loadState`,
 `addAsset`, `assetPath`, `outputTail` and writes the state blobs into

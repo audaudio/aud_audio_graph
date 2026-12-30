@@ -44,19 +44,19 @@ found in the LICENSE file in the root of this package.
 - Eine Note, die in MIDI 2.0 begann und in MIDI 1.0 endete, blieb bis zum
   nächsten Stopp im Tracker ihres Knotens, und 256 davon ließen anderen keinen
   Platz. Der Tracker zählt eine Note jetzt einmal, gleich in welcher Art
-- `aud_graph_cancel` verfehlte ein Event, das im selben Block mit ihm kam und in
-  diesem Block fällig war: Es wartete nie im Scheduler. Jetzt nimmt es das Event
-  aus dem Block
 - Ein entfernter Knoten gibt die Note-offs weiter, die er bekommt, während er
   geht. Macht eine neue Verbindung aus seiner Route einen Kreis, wird die Route
   aufgegeben, und ihre Noten enden wie die einer entfernten Verbindung
+- Ein Eingang, der geschlossen wurde, gleich nachdem er eine laufende Note neu
+  angeschlagen hatte, bekam ein Note-off für beide. Jetzt endet die laufende
+  Note vor der neuen
 
 ## Ergebnis
 
-- 238 native Tests bestehen, auch unter dem Address- und dem ThreadSanitizer.
-  Sechs davon scheitern an der Engine, wie sie war
-- Die Tests des Note Merge, wie er war, bestehen mit denselben Erwartungen: Der
-  Knoten tut, was er tat
+- 252 native Tests bestehen, auch unter dem Address- und dem ThreadSanitizer.
+  Fünf davon scheitern an der Engine, wie sie war
+- Die Tests der Version 1.6.1 bestehen, die der Klasse hinter dem Note Merge über
+  einen Adapter: Der Knoten tut, was er tat
 
 ## Offene Punkte
 

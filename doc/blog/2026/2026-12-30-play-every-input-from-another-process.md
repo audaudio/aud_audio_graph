@@ -39,19 +39,18 @@ found in the LICENSE file in the root of this package.
 - A note that began in MIDI 2.0 and ended in MIDI 1.0 stayed in the tracker of
   its node until the next stop, and 256 of them left no room for others. The
   tracker counts a note once now, whatever the kind
-- `aud_graph_cancel` missed an event that came with it in one block and was due
-  in that block: it never waited in the scheduler. It takes it out of the block
-  now
 - A removed node hands on the note offs it gets while it goes. Where a new
   connection makes a circle of its route, the route is given up, and its notes
   end like those of a removed connection
+- An input that was closed right after it had struck a running note again got one
+  note off for both. The running note ends in front of the new one now
 
 ## Result
 
-- 238 native tests pass, also under the address and the thread sanitizer. Six of
+- 252 native tests pass, also under the address and the thread sanitizer. Five of
   them fail with the engine as it was
-- The tests of the note merge as it was pass unchanged in what they expect: the
-  node does what it did
+- The tests of version 1.6.1 pass, those of the class behind the note merge over
+  an adapter: the node does what it did
 
 ## Open Points
 
