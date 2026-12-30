@@ -120,38 +120,40 @@ struct ParamCommand {
 // ............................................................................
 // Running notes (interop-002): the engine closes every note it delivered.
 
+// The kind of MIDI in the top bits of a key says how its note off is written;
+// it makes no other note: what begins in MIDI 2.0 may end in MIDI 1.0.
 struct NoteTracker {
   static constexpr uint32_t kCapacity = 256;
   uint32_t count = 0;
   // type << 28 | group << 24 | channel << 16 | note << 8 | port
   uint32_t notes[kCapacity];
 
-  // Tracks a note on; false when full.
+  // Tracks a note on, of the kind of the last one; false when full.
   bool add(uint32_t key) {
-    for (uint32_t i = 0; i < count; ++i) {
-      if (notes[i] == key) return true;
-    }
-    if (count == kCapacity) return false;
-    notes[count++] = key;
+    const uint32_t place = placeOf(key);
+    if (place == kCapacity) return false;
+    if (place == count) count += 1;
+    notes[place] = key;
     return true;
   }
 
   // Whether a note sounds.
-  bool contains(uint32_t key) const {
-    for (uint32_t i = 0; i < count; ++i) {
-      if (notes[i] == key) return true;
-    }
-    return false;
-  }
+  bool contains(uint32_t key) const { return placeOf(key) < count; }
 
   // Forgets a note.
   void remove(uint32_t key) {
-    for (uint32_t i = 0; i < count; ++i) {
-      if (notes[i] != key) continue;
-      notes[i] = notes[count - 1];
-      count -= 1;
-      return;
-    }
+    const uint32_t place = placeOf(key);
+    if (place >= count) return;
+    notes[place] = notes[count - 1];
+    count -= 1;
+  }
+
+ private:
+  // The place of a note, or the first free one.
+  uint32_t placeOf(uint32_t key) const {
+    uint32_t place = 0;
+    while (place < count && ((notes[place] ^ key) & 0x0FFFFFFFu) != 0) ++place;
+    return place;
   }
 };
 

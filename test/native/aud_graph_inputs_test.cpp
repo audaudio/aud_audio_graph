@@ -195,6 +195,39 @@ AUD_TEST(a_range_of_ids_is_taken_back_at_once) {
             AUD_ERROR_INVALID_ARGUMENT);
 }
 
+AUD_TEST(a_note_is_one_in_both_kinds_of_midi) {
+  InputsFixture s;
+  uint32_t words[2];
+  aud_ump_midi2_note(0, 0, 1, 60, 0x9000, 0, 0, words);
+  const AudEvent on2 = aud_event_ump(words, 2, 0, 3);
+  aud_ump_midi2_note(0, 0, 0, 60, 0x9000, 0, 0, words);
+  const AudEvent off2 = aud_event_ump(words, 2, 0, 3);
+  // Begun in one kind and ended in the other, it is closed: a stop has nothing
+  // left to end.
+  s.send(on2);
+  s.send(noteOff(60, 3));
+  s.send(noteOn(62, 100, 3));
+  AUD_CHECK(s.render().size() == 3);
+  s.send(on2);
+  s.render();
+  // Its note off comes before a note on of the same frame, as in one kind.
+  s.send(noteOn(60, 100, 3));
+  s.send(off2);
+  AUD_CHECK(s.render() == Notes({{3, 0, false, 60}, {3, 0, true, 60}}));
+  // What the engine closes, it closes in the kind of the last note on.
+  s.send(on2);
+  s.render();
+  aud_graph_stop(s.f.graph);
+  aud_graph_start(s.f.graph);
+  AUD_CHECK(sorted(s.render()) ==
+            Notes({{3, 0, false, 60}, {3, 0, false, 62}}));
+  for (const Record& r : g_records) {
+    AUD_CHECK(aud_ump_message_type(r.word0) ==
+              (aud_ump_note(r.word0) == 60 ? AUD_UMP_TYPE_MIDI2_CHANNEL_VOICE
+                                           : AUD_UMP_TYPE_MIDI1_CHANNEL_VOICE));
+  }
+}
+
 AUD_TEST(inputs_share_the_limit_of_running_notes) {
   InputsFixture s;
   // Two inputs with 128 notes each fill the tracker of the node.

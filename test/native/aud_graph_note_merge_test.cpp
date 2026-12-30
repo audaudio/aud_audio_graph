@@ -471,6 +471,29 @@ AUD_TEST(note_merge_plays_a_tone_of_two_inputs_once) {
   }
 }
 
+AUD_TEST(note_merge_leaves_nothing_of_two_kinds_of_midi_behind) {
+  // One source plays MIDI 2.0, the other MIDI 1.0: the note offs in between are
+  // of the kind of the note on behind them. The target counts each tone once.
+  MergeFixture m;
+  for (uint32_t i = 0; i < 400; ++i) {
+    const uint32_t note = i % 128;
+    const uint32_t channel = i / 128;
+    const Packet begin = note2(true, channel, note, 0x9000);
+    const uint32_t words[2] = {begin.first, begin.second};
+    const AudEvent on2 = aud_event_ump(words, 2, 0, 0);
+    aud_graph_send_event(m.f.graph, m.merge, &on2, nullptr, 0);
+    m.send(1, on(channel, note));
+    m.send(0, off(channel, note));
+    m.send(1, off(channel, note));
+    m.render();
+  }
+  AUD_CHECK(m.heard().size() == 4 * 400);
+  AUD_CHECK(m.f.stats().events_dropped == 0);
+  aud_graph_stop(m.f.graph);
+  aud_graph_start(m.f.graph);
+  AUD_CHECK(m.next().empty());
+}
+
 AUD_TEST(note_merge_never_counts_what_was_taken_back) {
   MergeFixture m;
   m.send(0, on(0, 60), 10);

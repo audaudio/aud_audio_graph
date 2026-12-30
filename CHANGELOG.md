@@ -12,6 +12,7 @@
 - End the notes at one input with aud_graph_close_notes
 - Take back a range of events, also within their block
 - End the notes of a route that became a circle
+- Count a note once in both kinds of MIDI
 
 ### Removed
 
