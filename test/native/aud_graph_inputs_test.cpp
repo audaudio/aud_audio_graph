@@ -14,6 +14,7 @@
 
 #include "aud_audio_graph.h"
 #include "aud_graph_fixture.hpp"
+#include "aud_graph_internal.hpp"
 #include "aud_test.hpp"
 
 using namespace aud_test_fixture;
@@ -414,6 +415,22 @@ AUD_TEST(removed_connections_close_when_their_program_is_skipped) {
   AUD_CHECK(s.render() == Notes({{2, 0, true, 65}}));
   s.f.commit([] {});
   AUD_CHECK(s.render(2).empty());
+}
+
+AUD_TEST(removed_connections_are_kept_once_per_input) {
+  // No block renders, so that no program is ever adopted.
+  EmittersFixture s;
+  for (int i = 0; i < 50; ++i) {
+    s.disconnect(0, 2);
+    s.f.commit([&] {
+      aud_graph_connect_events(s.f.graph, s.emitters[0], 0, s.node, 2);
+    });
+  }
+  s.disconnect(1, 4);
+  AUD_CHECK(s.f.graph->disconnected.size() == 2);
+  s.render();
+  s.f.commit([] {});
+  AUD_CHECK(s.f.graph->disconnected.empty());
 }
 
 AUD_TEST(a_removed_connection_closes_the_input_it_shared) {

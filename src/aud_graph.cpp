@@ -438,6 +438,10 @@ const AudNodeDescriptor* typeById(AudGraph* graph, const char* typeId) {
   return nullptr;
 }
 
+bool isLive(const NodeInstance* instance) {
+  return instance != nullptr && !instance->retired;
+}
+
 void releaseProgram(AudGraph* graph, Program* program) {
   if (program == nullptr) return;
   for (Edge* edge : program->edges) edge->programs -= 1;
@@ -509,6 +513,17 @@ void collect(AudGraph* graph) {
                routes.end());
 }
 
+// Notes that an event input lost a connection with the program that is
+// published next, once per input.
+void disconnectInput(AudGraph* graph, const EventEdgeId& id) {
+  for (DisconnectedInput& input : graph->disconnected) {
+    if (input.node != id.to || input.port != id.toPort) continue;
+    input.revision = graph->nextRevision;
+    return;
+  }
+  graph->disconnected.push_back({id.to, id.toPort, graph->nextRevision});
+}
+
 // Notes the event inputs whose connection the open transaction removed and
 // whose node stays. A connection that goes with its removed emitter is none
 // of them: the emitter keeps the route until it is done and hands its note
@@ -522,19 +537,28 @@ void noteDisconnected(AudGraph* graph) {
     if (std::find(dropped.begin(), dropped.end(), id) != dropped.end()) {
       continue;
     }
-    graph->disconnected.push_back({id.to, id.toPort, graph->nextRevision});
+    disconnectInput(graph, id);
   }
 }
 
 // Lists in a program the inputs that lost a connection and that the realtime
-// thread did not close yet; one whose node retired closes with the node.
+// thread did not close yet; one whose node retired closes with the node. The
+// route of a retiring emitter that has no place in the order carries nothing any
+// more, so it counts as a removed connection.
 void listClosing(AudGraph* graph, Program* program) {
+  auto& zombies = graph->zombieEventEdges;
+  for (const EventEdgeId& id : program->lostRoutes) {
+    zombies.erase(std::remove(zombies.begin(), zombies.end(), id),
+                  zombies.end());
+    disconnectInput(graph, id);
+  }
   auto& inputs = graph->disconnected;
   const uint32_t adopted =
       graph->adoptedRevision.load(std::memory_order_acquire);
   inputs.erase(std::remove_if(inputs.begin(), inputs.end(),
-                              [adopted](const DisconnectedInput& input) {
-                                return input.revision <= adopted;
+                              [graph, adopted](const DisconnectedInput& input) {
+                                return input.revision <= adopted ||
+                                       !isLive(instanceOf(graph, input.node));
                               }),
                inputs.end());
   for (const DisconnectedInput& input : inputs) {
@@ -597,10 +621,6 @@ void waitForRender(AudGraph* graph) {
   while (graph->inFlight.load(std::memory_order_seq_cst)) {
     std::this_thread::yield();
   }
-}
-
-bool isLive(const NodeInstance* instance) {
-  return instance != nullptr && !instance->retired;
 }
 
 // Runs an [offline] call of the ABI on an instance (ticket 20): while the

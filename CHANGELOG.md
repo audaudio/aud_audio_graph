@@ -11,6 +11,7 @@
 - Close the notes of one event input of a node
 - End the notes at one input with aud_graph_close_notes
 - Take back a range of events, also within their block
+- End the notes of a route that became a circle
 
 ### Removed
 

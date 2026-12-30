@@ -476,6 +476,9 @@ struct Program {
   // The inputs that lost a connection with this program or with an earlier
   // one the realtime thread may not have adopted.
   std::vector<ClosingInput> closing;
+  // The routes of retiring emitters that found no place in the order; control
+  // thread.
+  std::vector<EventEdgeId> lostRoutes;
   // The block events one event of the graph's event output becomes.
   uint32_t graphFanout = 0;
 };

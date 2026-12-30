@@ -243,8 +243,8 @@ class Compiler {
   }
 
   // A retiring emitter runs before the nodes it still hands note offs to:
-  // behind them, what it emits would reach nobody (see buildRoutes). A route
-  // that new connections turned into a cycle gives no order.
+  // behind them, what it emits would reach nobody. A route that new connections
+  // turned into a cycle gives no order and is lost.
   void linkRetiringEmitters() {
     for (const EventEdgeId& id : graph_->zombieEventEdges) {
       const auto from = nodeIndex_.find(id.from);
@@ -253,7 +253,11 @@ class Compiler {
       if (!instanceAt(from->second)->retired) continue;
       const uint32_t emitter = readerVertex_[from->second];
       const uint32_t target = writerVertex_[to->second];
-      if (!reaches(target, emitter)) link(emitter, target);
+      if (reaches(target, emitter)) {
+        program_->lostRoutes.push_back(id);
+      } else {
+        link(emitter, target);
+      }
     }
   }
 
@@ -689,6 +693,8 @@ class Compiler {
         continue;
       }
       if (id.to != AUD_GRAPH_NODE && nodeIndex_.count(id.to) == 0) continue;
+      const auto& lost = program_->lostRoutes;
+      if (std::find(lost.begin(), lost.end(), id) != lost.end()) continue;
       addRoute(id);
     }
     std::sort(program_->routes.begin(), program_->routes.end(),

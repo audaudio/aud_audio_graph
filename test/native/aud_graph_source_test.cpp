@@ -750,8 +750,8 @@ AUD_TEST(a_retiring_emitter_runs_before_the_nodes_it_plays) {
 AUD_TEST(a_route_of_a_retiring_emitter_refuses_no_connection) {
   // `through` feeds the emitter with audio, which fades out for a while after
   // the emitter was removed. A new connection from the target of the emitter
-  // to `through` closes a circle with it; the transaction is taken all the
-  // same.
+  // to `through` closes a circle with it. The transaction is taken all the
+  // same; the route is lost, and the note that came over it ends.
   Fixture f;
   const int32_t through = f.node("aud.test.listener");
   const int32_t emitter = f.node("aud.test.listener");
@@ -762,10 +762,24 @@ AUD_TEST(a_route_of_a_retiring_emitter_refuses_no_connection) {
     aud_graph_connect_events(f.graph, emitter, 0, target, 0);
   });
   aud_graph_start(f.graph);
+  const int32_t recorder = f.node("aud.test.recorder");
+  f.commit([&] {
+    aud_graph_connect_events(f.graph, target, 0, recorder, 0);
+    f.connect(recorder, AUD_GRAPH_NODE);
+  });
+  const AudEvent on = noteOn(60);
+  aud_graph_send_event(f.graph, emitter, &on, nullptr, 0);
   f.render(64);
+  AUD_CHECK(g_records.size() == 1);
   AUD_CHECK(f.commit([&] { aud_graph_remove_node(f.graph, emitter); }) > 0);
   AUD_CHECK(f.commit([&] { f.connect(target, through); }) > 0);
   AUD_CHECK(f.render(64) == AUD_OK);
+  AUD_CHECK(g_records.size() == 2 && isNoteOff(g_records.back()));
+  // It ends once, and a note of somebody else at that input stays.
+  aud_graph_send_event(f.graph, target, &on, nullptr, 0);
+  f.commit([] {});
+  for (int i = 0; i < 8; ++i) f.render(64);
+  AUD_CHECK(g_records.size() == 3);
 }
 
 AUD_TEST(a_route_the_transaction_disconnected_does_not_survive_the_emitter) {
