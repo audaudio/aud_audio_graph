@@ -10,6 +10,10 @@
 
 - Close the notes of an event source at its input alone
 
+### Fixed
+
+- Fix note offs a removed node lost at an older node
+
 ### Removed
 
 - End the notes of an input whose connection is removed
