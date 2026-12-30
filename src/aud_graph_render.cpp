@@ -30,6 +30,8 @@ std::atomic<TestClock> g_testClock{nullptr};
 #endif
 
 constexpr uint32_t kGraphTarget = UINT32_MAX;
+// Every event input of a node, where a call takes one of them.
+constexpr uint32_t kEveryInput = UINT32_MAX;
 
 // ............................................................................
 // The scheduler
@@ -351,13 +353,16 @@ bool trackNote(AudGraph* graph, NodeInstance* instance, const AudEvent& event) {
   return true;
 }
 
+// The event input a tracked note came in on.
+uint32_t inputOf(uint32_t key) { return key & 0xff; }
+
 // The note off that closes a tracked note, at offset 0.
 AudEvent noteOffOf(uint32_t key) {
   const uint32_t type = key >> 28;
   const uint32_t group = (key >> 24) & 0xf;
   const uint32_t channel = (key >> 16) & 0xf;
   const uint32_t note = (key >> 8) & 0x7f;
-  const uint32_t port = key & 0xff;
+  const uint32_t port = inputOf(key);
   uint32_t words[4] = {0, 0, 0, 0};
   uint32_t numWords = 1;
   if (type == AUD_UMP_TYPE_MIDI2_CHANNEL_VOICE) {
@@ -369,25 +374,30 @@ AudEvent noteOffOf(uint32_t key) {
   return aud_event_ump(words, numWords, 0, port);
 }
 
-// Closes the running notes of a node with note offs at the block start.
-// Bounded, it stops at a full table and keeps the notes still open for
-// the next block, as a release of a source needs (ticket 26); otherwise
-// every note goes, a note off that finds no room is dropped and counted.
-// True once every note is closed.
+// Closes the running notes of a node with note offs at the block start:
+// those of one event input, which leaves the notes of the others running, or
+// those of all. Bounded, it stops at a full table and keeps the notes still
+// open for the next block, as a release of a source needs (ticket 26);
+// otherwise every note goes, a note off that finds no room is dropped and
+// counted. True once every one of these notes is closed.
 bool closeNotes(AudGraph* graph, NodeInstance* instance, uint32_t node,
-                bool bounded = false) {
-  for (uint32_t i = 0; i < instance->notes.count; ++i) {
-    if (bounded && !blockHasRoom(graph)) {
-      NoteTracker& notes = instance->notes;
-      std::memmove(notes.notes, notes.notes + i,
-                   sizeof(uint32_t) * (notes.count - i));
-      notes.count -= i;
-      return false;
+                uint32_t input = kEveryInput, bool bounded = false) {
+  NoteTracker& notes = instance->notes;
+  bool closed = true;
+  uint32_t kept = 0;
+  for (uint32_t i = 0; i < notes.count; ++i) {
+    const uint32_t key = notes.notes[i];
+    const bool chosen = input == kEveryInput || inputOf(key) == input;
+    if (chosen && bounded && !blockHasRoom(graph)) closed = false;
+    if (chosen && closed) {
+      // The key is still tracked here, so its note off ranks first (rankOf).
+      addBlockEvent(graph, node, noteOffOf(key), 0, 0);
+    } else {
+      notes.notes[kept++] = key;
     }
-    addBlockEvent(graph, node, noteOffOf(instance->notes.notes[i]), 0, 0);
   }
-  instance->notes.count = 0;
-  return true;
+  notes.count = kept;
+  return closed;
 }
 
 // Notes a note on or off that a node which passes its events on handed
@@ -1173,7 +1183,7 @@ bool flushSource(AudGraph* graph, AudEventSource* source, bool accepts,
     deliverSourcePacket(graph, source, *packet, 0, 0, 0);
     // A note off the flush delivers closes its note here - after its rank
     // was taken, so that it keeps its place before the controllers - and
-    // the closing of the target's notes does not repeat it.
+    // the closing of the input's notes does not repeat it.
     if (aud_ump_is_note_off(packet->words[0], packet->words[1])) {
       target->notes.remove(noteKey(sourceEvent(*packet, source->port, 0)));
     }
@@ -1233,15 +1243,16 @@ void releaseRetiredTarget(AudGraph* graph, AudEventSource* source) {
 }
 
 // Carries out a release: the queue empties - its drops within the block's
-// `budget` -, then the target's notes close and its pedals lift, each as
-// far as the block's table has room - the table takes the release of one
-// source after full budgets, several sources in one block carry the rest
-// over. True once it is complete.
+// `budget` -, then the notes of the input the source plays close and its
+// pedals lift, each as far as the block's table has room - the table takes
+// the release of one source after full budgets, several sources in one block
+// carry the rest over. True once it is complete.
 bool releaseSource(AudGraph* graph, AudEventSource* source, bool accepts,
                    uint32_t* budget) {
   if (!flushSource(graph, source, accepts, budget)) return false;
   if (accepts) {
-    if (!closeNotes(graph, source->target, source->target->rtIndex, true)) {
+    if (!closeNotes(graph, source->target, source->target->rtIndex,
+                    source->port, true)) {
       return false;
     }
     if (!liftPedals(graph, source)) return false;
@@ -1312,7 +1323,7 @@ void drainSources(AudGraph* graph) {
         graph->current != nullptr && acceptsEvents(source->target);
     if (!accepts) releaseRetiredTarget(graph, source);
     if (source->retired.load(std::memory_order_acquire)) {
-      // The last act: the notes of the target close, then the source is
+      // The last act: the notes of its input close, then the source is
       // the control thread's again. A table too full for the flush waits
       // for the next block, as a release does.
       if (!releaseSource(graph, source, accepts, &budget)) continue;
