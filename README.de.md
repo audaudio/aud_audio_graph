@@ -329,12 +329,12 @@ geleert, nach dem Scheduler und vor den Events des Hosts.
 - `aud_event_source_release`, von jedem Thread: vor dem nächsten Leeren
   wird die Queue geräumt - Note-offs und Controller am Blockanfang,
   Note-ons verworfen und gezählt -, dann schließen die Noten des
-  Event-Eingangs, den die Quelle spielt, und CC64 = 0 und CC66 = 0 heben die
-  Pedale, die sie geliefert hat; die Noten der anderen Eingänge des Ziels
-  klingen weiter. Ein entfernter Ziel-Node bekommt die Pedal-offs mit seinen
-  Note-offs; die Routen eines abtretenden Nodes zu lebenden Nodes bleiben,
-  bis er fertig ist, damit die Note-offs eines Pass-through-Nodes
-  stromabwärts ankommen.
+  Event-Eingangs, den die Quelle spielt, auch eine, die noch auf ein geparktes
+  Ziel wartet, und CC64 = 0 und CC66 = 0 heben die Pedale, die sie geliefert
+  hat; die Noten der anderen Eingänge des Ziels klingen weiter. Ein entfernter
+  Ziel-Node bekommt die Pedal-offs mit seinen Note-offs; die Routen eines
+  abtretenden Nodes zu lebenden Nodes bleiben, bis er fertig ist, damit die
+  Note-offs eines Pass-through-Nodes stromabwärts ankommen.
 - `aud_graph_destroy_event_source` zieht die Quelle zurück; der
   Realtime-Thread gibt die Noten frei und lässt beim nächsten Block los
   (`AUD_NOTIFY_SOURCE_DONE`), `aud_graph_take_notifications` gibt sie

@@ -450,21 +450,33 @@ uint32_t lastNotesAt(const AudGraph* graph, uint32_t node, uint32_t input,
 // Closes the notes of one event input at the start of the block, those that
 // run and those the table begins there by now - postponed for a parked node,
 // or sent ahead of the call -, with one note off each. What comes later in the
-// block goes on. For an input the control side closes and one whose connection
-// went.
-void closeInput(AudGraph* graph, NodeInstance* instance, uint32_t input) {
+// block goes on. For an input the control side closes, one whose connection
+// went, and the release of a source in front of a parked node. The release is
+// `bounded`: of the table it ends only what waited for the node, and at a full
+// table it stops like closeNotes - a note it leaves is in the tracker or waits
+// again when the next block goes on. True once every one of the notes is
+// closed.
+bool closeInput(AudGraph* graph, NodeInstance* instance, uint32_t input,
+                bool bounded = false) {
   const uint32_t node = instance->rtIndex;
   LastNote last[NoteTracker::kCapacity];
   const uint32_t count = lastNotesAt(graph, node, input, last);
+  const auto goesOn = [bounded](const LastNote& note) {
+    return bounded && note.isOn && note.rank != kRankWaited;
+  };
   NoteTracker& notes = instance->notes;
   // A running note the block ends already needs no second note off.
-  for (uint32_t i = 0; i < count; ++i) notes.remove(last[i].key);
-  closeNotes(graph, instance, node, input);
+  for (uint32_t i = 0; i < count; ++i) {
+    if (!goesOn(last[i])) notes.remove(last[i].key);
+  }
+  if (!closeNotes(graph, instance, node, input, bounded)) return false;
   // The note off stands right behind the note on it ends.
   for (uint32_t i = 0; i < count; ++i) {
-    if (!last[i].isOn) continue;
+    if (!last[i].isOn || goesOn(last[i])) continue;
+    if (bounded && !blockHasRoom(graph)) return false;
     addBlockEvent(graph, node, noteOffOf(last[i].key), 0, last[i].sequence);
   }
+  return true;
 }
 
 // Notes a note on or off that a node which passes its events on handed
@@ -1333,10 +1345,14 @@ bool releaseSource(AudGraph* graph, AudEventSource* source, bool accepts,
                    uint32_t* budget) {
   if (!flushSource(graph, source, accepts, budget)) return false;
   if (accepts) {
-    if (!closeNotes(graph, source->target, source->target->rtIndex,
-                    source->port, true)) {
-      return false;
-    }
+    NodeInstance* target = source->target;
+    // The notes that wait for a parked node are in the table and not in the
+    // tracker yet.
+    const bool closed =
+        target->rtParked
+            ? closeInput(graph, target, source->port, true)
+            : closeNotes(graph, target, target->rtIndex, source->port, true);
+    if (!closed) return false;
     if (!liftPedals(graph, source)) return false;
   } else {
     for (uint32_t group = 0; group < 16; ++group) {

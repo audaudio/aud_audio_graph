@@ -469,8 +469,10 @@ struct ParkedFixture {
   int32_t emitter;
   int32_t node;
 
-  ParkedFixture()
-      : emitter(f.node("aud.test.emitter")), node(f.node("aud.test.preset")) {
+  explicit ParkedFixture(std::function<void(AudGraphConfig&)> tweak = nullptr)
+      : f(0, 1, 256, std::move(tweak)),
+        emitter(f.node("aud.test.emitter")),
+        node(f.node("aud.test.preset")) {
     f.commit([&] {
       f.connect(node, AUD_GRAPH_NODE);
       aud_graph_connect_events(f.graph, emitter, 0, node, 0);
@@ -627,6 +629,136 @@ AUD_TEST(a_parked_node_gets_its_events_in_the_order_of_a_free_one) {
       AUD_CHECK(p.held() == 0);
     }
     AUD_CHECK(heard[0].size() == 400 && heard[0] == heard[1]);
+  }
+}
+
+// ############################################################################
+// The release of a source in front of a parked node
+
+AUD_TEST(a_release_ends_what_a_parked_node_waits_for) {
+  using Words = std::vector<uint32_t>;
+  for (const bool destroy : {false, true}) {
+    ParkedFixture p;
+    AudEventSource* source = makeSource(p.f, p.node, AUD_SOURCE_TIMING_IMMEDIATE);
+    const auto release = [&] {
+      if (destroy) {
+        aud_graph_destroy_event_source(p.f.graph, source);
+      } else {
+        aud_event_source_release(source);
+      }
+    };
+    pushWord(source, on(60));
+    AUD_CHECK(p.render() == Words({on(60)}));
+    // 60 runs, 62 and 64 wait; 64 ends among what waits.
+    p.whileParked([&] {
+      pushWord(source, on(62));
+      pushWord(source, on(64));
+      pushWord(source, off(64));
+      p.f.render(64);
+    });
+    release();
+    // One note off each.
+    AUD_CHECK(p.render() ==
+              Words({on(62), on(64), off(64), off(60), off(62)}));
+    AUD_CHECK(p.held() == 0);
+    AUD_CHECK(p.render().empty());
+  }
+}
+
+AUD_TEST(a_release_does_its_work_while_the_node_is_parked) {
+  using Words = std::vector<uint32_t>;
+  ParkedFixture p;
+  AudEventSource* source = makeSource(p.f, p.node, AUD_SOURCE_TIMING_IMMEDIATE);
+  pushWord(source, on(60));
+  p.render();
+  p.whileParked([&] {
+    pushWord(source, on(62));
+    pushWord(source, off(60));
+    pushWord(source, on(60));
+    p.f.render(64);
+    aud_event_source_release(source);
+    p.f.render(64);
+    p.f.render(64);
+  });
+  AUD_CHECK(sourceStats(source).releases == 1);
+  // The note off of 60 goes first, since 60 runs.
+  AUD_CHECK(p.render() ==
+            Words({off(60), on(62), on(60), off(60), off(62)}));
+  AUD_CHECK(p.held() == 0);
+}
+
+AUD_TEST(a_release_leaves_no_note_open_however_long_the_node_is_parked) {
+  for (uint32_t seed = 1; seed <= 200; ++seed) {
+    ParkedFixture p;
+    AudEventSource* source =
+        makeSource(p.f, p.node, AUD_SOURCE_TIMING_IMMEDIATE);
+    std::mt19937 random(seed);
+    const auto below = [&](uint32_t n) { return static_cast<uint32_t>(random() % n); };
+    const auto playBlocks = [&] {
+      for (uint32_t blocks = 1 + below(3); blocks > 0; --blocks) {
+        for (uint32_t n = below(5); n > 0; --n) {
+          const uint32_t key = 60 + below(4);
+          pushWord(source, below(3) == 0 ? off(key) : on(key));
+        }
+        if (below(4) == 0) aud_event_source_release(source);
+        p.f.render(64);
+      }
+    };
+    for (int round = 0; round < 6; ++round) {
+      playBlocks();
+      p.whileParked(playBlocks);
+    }
+    aud_event_source_release(source);
+    p.f.render(64);
+    AUD_CHECK(p.held() == 0);
+    p.f.takeAll();
+  }
+}
+
+AUD_TEST(a_release_leaves_what_begins_in_its_block) {
+  using Words = std::vector<uint32_t>;
+  // The control side strikes a tone at the same input in the block of the
+  // release: it goes on, as it does without a parked node.
+  ParkedFixture p;
+  AudEventSource* source = makeSource(p.f, p.node, AUD_SOURCE_TIMING_IMMEDIATE);
+  p.whileParked([&] {
+    pushWord(source, on(62));
+    p.f.render(64);
+  });
+  aud_event_source_release(source);
+  p.send(p.node, noteOn(64));
+  AUD_CHECK(p.render() == Words({on(62), off(62), on(64)}));
+  AUD_CHECK(p.held() == 1);
+}
+
+AUD_TEST(a_release_of_what_waits_goes_on_when_the_table_has_room) {
+  // The table holds 3 + 256 + 512 events here. What waits leaves room for two
+  // of the ten note offs; the rest follows in the next block, none is dropped.
+  for (const bool parked : {false, true}) {
+    ParkedFixture p([](AudGraphConfig& c) { c.max_events_per_block = 1; });
+    p.f.commit([&] {
+      aud_graph_connect_events(p.f.graph, AUD_GRAPH_NODE, 0, p.node, 0);
+    });
+    p.render();
+    AudEventSource* source =
+        makeSource(p.f, p.node, AUD_SOURCE_TIMING_IMMEDIATE);
+    std::vector<AudEvent> events;
+    for (uint32_t note = 60; note < 70; ++note) events.push_back(noteOn(note));
+    const uint32_t control = ccWord(1, 5);
+    while (events.size() < 769) events.push_back(aud_event_ump(&control, 1, 0, 0));
+    p.whileParked([&] {
+      p.f.render(64, nullptr, events.data(), static_cast<uint32_t>(events.size()));
+      if (!parked) return;
+      aud_event_source_release(source);
+      for (int i = 0; i < 3; ++i) p.f.render(64);
+    });
+    aud_event_source_release(source);
+    std::vector<uint32_t> heard = p.render();
+    AUD_CHECK(heard.size() == 771 && p.held() == 8);
+    AUD_CHECK(sourceStats(source).releases == 0);
+    AUD_CHECK(p.render().size() == 8 && p.held() == 0);
+    AUD_CHECK(sourceStats(source).releases == 1);
+    AUD_CHECK(p.f.stats().events_dropped == 0);
   }
 }
 

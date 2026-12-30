@@ -218,9 +218,10 @@ abstract interface class AudEventSource {
   bool push(List<int> words, {int hostTimeNs = 0});
 
   /// Raises release: before the next drain the queue empties - note offs
-  /// and controllers at the block start, note ons dropped - and the
-  /// target's notes close, then its sustain and soft pedals lift on every
-  /// channel the source used them on. Idempotent; from any isolate.
+  /// and controllers at the block start, note ons dropped - and the notes of
+  /// its event input close, also one that still waits for a parked target, then
+  /// its sustain and soft pedals lift on every channel the source used them on.
+  /// Idempotent; from any isolate.
   void release();
 
   /// A snapshot of the counters.

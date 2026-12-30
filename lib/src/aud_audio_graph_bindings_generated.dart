@@ -73,9 +73,10 @@ external int aud_event_source_push(
 /// (note offs and controllers at offset 0, note ons dropped and counted)
 /// and the notes of the source's event input close (note offs, then CC64 = 0
 /// and CC66 = 0 on every group and channel the source delivered a sustain or
-/// soft pedal on); the notes of the target's other inputs go on. A queue that
-/// does not fit into one block's event table empties over the blocks it takes;
-/// the notes close once it is empty. Idempotent.
+/// soft pedal on), also one that still waits for a target parked for a state
+/// call; the notes of the target's other inputs go on. A queue that does not fit
+/// into one block's event table empties over the blocks it takes; the notes
+/// close once it is empty. Idempotent.
 @ffi.Native<ffi.Void Function(ffi.Pointer<AudEventSource>)>()
 external void aud_event_source_release(ffi.Pointer<AudEventSource> source);
 

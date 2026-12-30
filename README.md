@@ -314,12 +314,12 @@ scheduler and before the host's events.
   the push; a note off that does not fit raises release.
 - `aud_event_source_release`, from any thread: before the next drain the
   queue empties - note offs and controllers at the block start, note ons
-  dropped and counted -, then the notes of the event input it plays close and
-  CC64 = 0 and CC66 = 0 lift the pedals the source delivered; the notes of the
-  target's other inputs go on. A removed target gets the
-  pedal offs with its note offs; the routes of a retiring node to living
-  nodes stay until it is done, so the note offs a pass-through node
-  forwards arrive downstream.
+  dropped and counted -, then the notes of the event input it plays close,
+  also one that still waits for a parked target, and CC64 = 0 and CC66 = 0
+  lift the pedals the source delivered; the notes of the target's other inputs
+  go on. A removed target gets the pedal offs with its note offs; the routes
+  of a retiring node to living nodes stay until it is done, so the note offs a
+  pass-through node forwards arrive downstream.
 - `aud_graph_destroy_event_source` retires the source; the realtime
   thread releases the notes and lets go at its next block
   (`AUD_NOTIFY_SOURCE_DONE`), `aud_graph_take_notifications` frees it. A
