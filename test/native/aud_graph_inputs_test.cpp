@@ -1,0 +1,263 @@
+// @license
+// Copyright (c) Audanika. All Rights Reserved.
+//
+// Use of this source code is governed by terms that can be
+// found in the LICENSE file in the root of this package.
+
+// The native tests of a node with several event inputs: the engine keeps the
+// notes of each input apart, delivers, orders and takes back events there,
+// and closes the notes of one input without those of another.
+
+#include <algorithm>
+#include <cstdint>
+#include <vector>
+
+#include "aud_audio_graph.h"
+#include "aud_graph_fixture.hpp"
+#include "aud_test.hpp"
+
+using namespace aud_test_fixture;
+
+namespace {
+
+// What a record says in the words of a test.
+struct Seen {
+  uint32_t port;
+  uint32_t offset;
+  bool on;
+  uint32_t note;
+
+  bool operator==(const Seen& other) const {
+    return port == other.port && offset == other.offset && on == other.on &&
+           note == other.note;
+  }
+};
+
+// The records of one recorder, those of the notes only.
+std::vector<Seen> notesOf(const void* recorder) {
+  std::vector<Seen> seen;
+  for (const Record& r : g_records) {
+    if (r.node != recorder || r.type != AUD_EVENT_UMP) continue;
+    const bool on = aud_ump_is_note_on(r.word0, r.word1) != 0;
+    if (!on && !aud_ump_is_note_off(r.word0, r.word1)) continue;
+    seen.push_back({r.port, r.offset, on, aud_ump_note(r.word0)});
+  }
+  return seen;
+}
+
+// Sorted by input and note, for note offs whose order says nothing.
+std::vector<Seen> sorted(std::vector<Seen> seen) {
+  std::sort(seen.begin(), seen.end(), [](const Seen& a, const Seen& b) {
+    return a.port < b.port || (a.port == b.port && a.note < b.note);
+  });
+  return seen;
+}
+
+// A node with eight event inputs that plays into the output of the graph.
+struct InputsFixture {
+  Fixture f;
+  int32_t node;
+  const void* recorder;
+
+  InputsFixture() {
+    node = f.node("aud.test.inputs");
+    recorder = g_recorders.back();
+    f.commit([&] { f.connect(node, AUD_GRAPH_NODE); });
+    aud_graph_start(f.graph);
+    f.render(64);
+  }
+
+  int32_t send(const AudEvent& event, const AudTimestamp* at = nullptr,
+               uint32_t id = 0) {
+    return aud_graph_send_event(f.graph, node, &event, at, id);
+  }
+
+  // Renders blocks and returns the notes that arrived in them.
+  std::vector<Seen> render(uint32_t frames = 64, uint32_t blocks = 1) {
+    g_records.clear();
+    for (uint32_t i = 0; i < blocks; ++i) f.render(frames);
+    return notesOf(recorder);
+  }
+};
+
+using Notes = std::vector<Seen>;
+
+}  // namespace
+
+// ############################################################################
+// What the engine keeps by input
+
+AUD_TEST(inputs_keep_the_same_note_apart) {
+  InputsFixture s;
+  AUD_CHECK(s.send(noteOn(60, 100, 0)) == AUD_OK);
+  AUD_CHECK(s.send(noteOn(60, 100, 3)) == AUD_OK);
+  AUD_CHECK(s.send(noteOn(60, 100, kTestInputs)) == AUD_ERROR_INVALID_ARGUMENT);
+  AUD_CHECK(s.render() == Notes({{0, 0, true, 60}, {3, 0, true, 60}}));
+  // The note off of one input leaves the note of the other: the stop closes
+  // that one alone, at its input.
+  s.send(noteOff(60, 0));
+  AUD_CHECK(s.render() == Notes({{0, 0, false, 60}}));
+  aud_graph_stop(s.f.graph);
+  aud_graph_start(s.f.graph);
+  AUD_CHECK(s.render() == Notes({{3, 0, false, 60}}));
+  AUD_CHECK(s.render().empty());
+}
+
+AUD_TEST(inputs_close_their_notes_at_a_stop_and_with_their_node) {
+  InputsFixture s;
+  for (const uint32_t port : {0u, 3u, 7u}) s.send(noteOn(60, 100, port));
+  s.render();
+  aud_graph_stop(s.f.graph);
+  aud_graph_start(s.f.graph);
+  const Notes offs({{0, 0, false, 60}, {3, 0, false, 60}, {7, 0, false, 60}});
+  AUD_CHECK(sorted(s.render()) == offs);
+  for (const uint32_t port : {0u, 3u, 7u}) s.send(noteOn(60, 100, port));
+  s.render();
+  s.f.commit([&] { aud_graph_remove_node(s.f.graph, s.node); });
+  AUD_CHECK(sorted(s.render()) == offs);
+}
+
+AUD_TEST(inputs_rank_a_note_off_by_the_notes_of_their_own) {
+  InputsFixture s;
+  s.send(noteOn(60, 100, 3));
+  s.render();
+  // Input 3 holds the note: its note off comes before the note on that was
+  // sent first, and the note sounds again.
+  const AudTimestamp at = atSample(64 * 2 + 10);
+  s.send(noteOn(60, 100, 3), &at);
+  s.send(noteOff(60, 3), &at);
+  AUD_CHECK(s.render() == Notes({{3, 10, false, 60}, {3, 10, true, 60}}));
+  // Input 5 holds nothing: its note off keeps its place behind the note on,
+  // whatever input 3 holds.
+  const AudTimestamp later = atSample(64 * 3 + 10);
+  s.send(noteOn(60, 100, 5), &later);
+  s.send(noteOff(60, 5), &later);
+  AUD_CHECK(s.render() == Notes({{5, 10, true, 60}, {5, 10, false, 60}}));
+}
+
+AUD_TEST(inputs_take_events_with_a_time_and_give_them_back) {
+  InputsFixture s;
+  const AudTimestamp at = atSample(64 * 2 + 20);
+  AUD_CHECK(s.send(noteOn(60, 100, 3), &at, 7) == AUD_OK);
+  AUD_CHECK(s.send(noteOn(62, 100, 4), &at, 8) == AUD_OK);
+  AUD_CHECK(aud_graph_cancel(s.f.graph, s.node, 7) == AUD_OK);
+  AUD_CHECK(s.render(64, 3) == Notes({{4, 20, true, 62}}));
+}
+
+AUD_TEST(inputs_share_the_limit_of_running_notes) {
+  InputsFixture s;
+  // Two inputs with 128 notes each fill the tracker of the node.
+  for (uint32_t note = 0; note < 128; ++note) {
+    s.send(noteOn(note, 100, 1));
+    s.send(noteOn(note, 100, 2));
+  }
+  s.send(noteOn(60, 100, 3));
+  AUD_CHECK(s.render().size() == 256);
+  uint32_t refused = 0;
+  for (const AudGraphNotification& n : s.f.takeAll()) {
+    if (n.type == AUD_NOTIFY_DIAGNOSTIC && n.node == s.node) refused += n.count;
+  }
+  AUD_CHECK(refused == 1);
+  aud_graph_stop(s.f.graph);
+  aud_graph_start(s.f.graph);
+  AUD_CHECK(s.render().size() == 256);
+}
+
+AUD_TEST(inputs_get_what_other_nodes_and_the_host_play) {
+  Fixture f;
+  const int32_t emitter = f.node("aud.test.emitter");
+  const int32_t node = f.node("aud.test.inputs");
+  const void* recorder = g_recorders.back();
+  f.commit([&] {
+    f.connect(node, AUD_GRAPH_NODE);
+    AUD_CHECK(aud_graph_connect_events(f.graph, emitter, 0, node, 5) == AUD_OK);
+    AUD_CHECK(aud_graph_connect_events(f.graph, AUD_GRAPH_NODE, 0, node, 6) ==
+              AUD_OK);
+    AUD_CHECK(aud_graph_connect_events(f.graph, emitter, 0, node,
+                                       kTestInputs) ==
+              AUD_ERROR_INVALID_ARGUMENT);
+  });
+  aud_graph_start(f.graph);
+  const AudEvent emitted = noteOn(60);
+  aud_graph_send_event(f.graph, emitter, &emitted, nullptr, 0);
+  AudEvent host = noteOn(61);
+  host.sample_offset = 9;
+  f.render(64, nullptr, &host, 1);
+  AUD_CHECK(notesOf(recorder) == Notes({{5, 0, true, 60}, {6, 9, true, 61}}));
+  // The emitter goes: the note off it hands on arrives at input 5.
+  g_records.clear();
+  f.commit([&] { aud_graph_remove_node(f.graph, emitter); });
+  f.render(64);
+  AUD_CHECK(notesOf(recorder) == Notes({{5, 0, false, 60}}));
+}
+
+// ############################################################################
+// A source that goes
+
+AUD_TEST(a_released_source_closes_the_notes_of_its_input_only) {
+  InputsFixture s;
+  AudEventSource* source = makeSource(
+      s.f, s.node, AUD_SOURCE_TIMING_IMMEDIATE, 0, 0, 3);
+  AUD_CHECK(source != nullptr);
+  s.send(noteOn(60, 100, 0));
+  s.send(noteOn(64, 100, 2));
+  pushWord(source, noteOn(60).words[0]);
+  pushWord(source, noteOn(62).words[0]);
+  pushWord(source, ccWord(64, 127));
+  AUD_CHECK(sorted(s.render()) == Notes({{0, 0, true, 60},
+                                         {2, 0, true, 64},
+                                         {3, 0, true, 60},
+                                         {3, 0, true, 62}}));
+  aud_event_source_release(source);
+  AUD_CHECK(sorted(s.render()) ==
+            Notes({{3, 0, false, 60}, {3, 0, false, 62}}));
+  // The pedal lifts at the same input.
+  AUD_CHECK(g_records.size() == 3 && g_records.back().port == 3 &&
+            g_records.back().word0 == ccWord(64, 0));
+  // Its retirement closes what it plays afterwards; the other inputs go on
+  // until the stop.
+  pushWord(source, noteOn(65).words[0]);
+  s.render();
+  AUD_CHECK(aud_graph_destroy_event_source(s.f.graph, source) == AUD_OK);
+  AUD_CHECK(s.render() == Notes({{3, 0, false, 65}}));
+  aud_graph_stop(s.f.graph);
+  aud_graph_start(s.f.graph);
+  AUD_CHECK(sorted(s.render()) ==
+            Notes({{0, 0, false, 60}, {2, 0, false, 64}}));
+}
+
+AUD_TEST(a_release_beyond_the_table_keeps_the_notes_of_every_input) {
+  // The table of a block holds 816 events here.
+  Fixture f(0, 1, 64, [](AudGraphConfig& c) { c.max_events_per_block = 16; });
+  const int32_t node = f.node("aud.test.inputs");
+  const void* recorder = g_recorders.back();
+  f.commit([&] { f.connect(node, AUD_GRAPH_NODE); });
+  aud_graph_start(f.graph);
+  f.render(64);
+  AudEventSource* source =
+      makeSource(f, node, AUD_SOURCE_TIMING_IMMEDIATE, 0, 4096, 1);
+  const AudEvent other = noteOn(5, 100, 2);
+  aud_graph_send_event(f.graph, node, &other, nullptr, 0);
+  for (uint32_t note = 0; note < 100; ++note) {
+    pushWord(source, noteOn(note).words[0]);
+  }
+  for (int i = 0; i < 10; ++i) f.render(64);
+  AUD_CHECK(notesOf(recorder).size() == 101);
+  g_records.clear();
+  // 780 controllers take the table of the block in which the release begins,
+  // so that the notes close in the next one.
+  for (int i = 0; i < 780; ++i) pushWord(source, ccWord(7, 1));
+  aud_event_source_release(source);
+  f.render(64);
+  const size_t first = notesOf(recorder).size();
+  AUD_CHECK(first < 100);
+  for (int i = 0; i < 3; ++i) f.render(64);
+  const std::vector<Seen> closed = notesOf(recorder);
+  AUD_CHECK(closed.size() == 100);
+  for (const Seen& s : closed) AUD_CHECK(!s.on && s.port == 1);
+  g_records.clear();
+  aud_graph_stop(f.graph);
+  aud_graph_start(f.graph);
+  f.render(64);
+  AUD_CHECK(notesOf(recorder) == Notes({{2, 0, false, 5}}));
+}

@@ -156,6 +156,45 @@ inline const AudNodeDescriptor kRecorderDescriptor = {
     &kRecorderVTable,
 };
 
+// aud.test.inputs: the recorder with eight event inputs; a record names the
+// input its event came in on.
+inline constexpr uint32_t kTestInputs = 8;
+
+#define AUD_TEST_INPUT(id) \
+  {sizeof(AudEventPortDescriptor), id, id, \
+   AUD_EVENT_PORT_MIDI | AUD_EVENT_PORT_CONTROL, 0}
+
+inline const AudEventPortDescriptor kEventInputs[kTestInputs] = {
+    AUD_TEST_INPUT("in1"), AUD_TEST_INPUT("in2"), AUD_TEST_INPUT("in3"),
+    AUD_TEST_INPUT("in4"), AUD_TEST_INPUT("in5"), AUD_TEST_INPUT("in6"),
+    AUD_TEST_INPUT("in7"), AUD_TEST_INPUT("in8"),
+};
+
+inline const AudNodeDescriptor kInputsDescriptor = {
+    sizeof(AudNodeDescriptor),
+    AUD_ABI_VERSION_MAJOR,
+    AUD_ABI_VERSION_MINOR,
+    1,
+    "aud.test.inputs",
+    "Inputs",
+    "Test",
+    AUD_NODE_CAP_VARIABLE_BLOCK | AUD_NODE_CAP_EVENTS,
+    0,
+    0,
+    1,
+    nullptr,
+    kMonoOut,
+    kTestInputs,
+    0,
+    kEventInputs,
+    nullptr,
+    2,
+    0,
+    kRecorderParams,
+    nullptr,
+    &kRecorderVTable,
+};
+
 // aud.test.delay: delays its mono input by 100 frames and reports the
 // latency and a tail of the same length, or the tail a test sets.
 inline constexpr uint32_t kTestLatency = 100;
@@ -634,6 +673,7 @@ struct Fixture {
     outBus = {sizeof(AudAudioBus), outputs, outPointers.data()};
     const AudHostApi* host = aud_graph_host_api(graph);
     host->register_node_type(host->host, &kRecorderDescriptor);
+    host->register_node_type(host->host, &kInputsDescriptor);
     host->register_node_type(host->host, &kDelayDescriptor);
     host->register_node_type(host->host, &kFixedDescriptor);
     host->register_node_type(host->host, &kEmitterDescriptor);

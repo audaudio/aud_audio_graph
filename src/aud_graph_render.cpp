@@ -30,6 +30,8 @@ std::atomic<TestClock> g_testClock{nullptr};
 #endif
 
 constexpr uint32_t kGraphTarget = UINT32_MAX;
+// Every event input of a node instead of one.
+constexpr uint32_t kEveryInput = UINT32_MAX;
 
 // ............................................................................
 // The scheduler
@@ -369,25 +371,29 @@ AudEvent noteOffOf(uint32_t key) {
   return aud_event_ump(words, numWords, 0, port);
 }
 
-// Closes the running notes of a node with note offs at the block start.
-// Bounded, it stops at a full table and keeps the notes still open for
-// the next block, as a release of a source needs (ticket 26); otherwise
-// every note goes, a note off that finds no room is dropped and counted.
-// True once every note is closed.
+// Closes the running notes a node got at one event input, or at all of
+// them, with note offs at the block start; the notes of the other inputs
+// stay. Bounded, it stops at a full table and keeps the notes still open
+// for the next block, as a release of a source needs (ticket 26);
+// otherwise every note goes, a note off that finds no room is dropped and
+// counted. True once every note is closed.
 bool closeNotes(AudGraph* graph, NodeInstance* instance, uint32_t node,
-                bool bounded = false) {
-  for (uint32_t i = 0; i < instance->notes.count; ++i) {
-    if (bounded && !blockHasRoom(graph)) {
-      NoteTracker& notes = instance->notes;
-      std::memmove(notes.notes, notes.notes + i,
-                   sizeof(uint32_t) * (notes.count - i));
-      notes.count -= i;
-      return false;
+                uint32_t port = kEveryInput, bool bounded = false) {
+  NoteTracker& notes = instance->notes;
+  uint32_t kept = 0;
+  bool full = false;
+  for (uint32_t i = 0; i < notes.count; ++i) {
+    const uint32_t key = notes.notes[i];
+    const bool closes = port == kEveryInput || (key & 0xff) == port;
+    full = full || (closes && bounded && !blockHasRoom(graph));
+    if (closes && !full) {
+      addBlockEvent(graph, node, noteOffOf(key), 0, 0);
+    } else {
+      notes.notes[kept++] = key;
     }
-    addBlockEvent(graph, node, noteOffOf(instance->notes.notes[i]), 0, 0);
   }
-  instance->notes.count = 0;
-  return true;
+  notes.count = kept;
+  return !full;
 }
 
 // Notes a note on or off that a node which passes its events on handed
@@ -1233,15 +1239,17 @@ void releaseRetiredTarget(AudGraph* graph, AudEventSource* source) {
 }
 
 // Carries out a release: the queue empties - its drops within the block's
-// `budget` -, then the target's notes close and its pedals lift, each as
-// far as the block's table has room - the table takes the release of one
-// source after full budgets, several sources in one block carry the rest
-// over. True once it is complete.
+// `budget` -, then the notes the target got at the input of the source
+// close and the pedals of the source lift, each as far as the block's
+// table has room - the table takes the release of one source after full
+// budgets, several sources in one block carry the rest over. True once it
+// is complete.
 bool releaseSource(AudGraph* graph, AudEventSource* source, bool accepts,
                    uint32_t* budget) {
   if (!flushSource(graph, source, accepts, budget)) return false;
   if (accepts) {
-    if (!closeNotes(graph, source->target, source->target->rtIndex, true)) {
+    if (!closeNotes(graph, source->target, source->target->rtIndex,
+                    source->port, true)) {
       return false;
     }
     if (!liftPedals(graph, source)) return false;
@@ -1312,7 +1320,7 @@ void drainSources(AudGraph* graph) {
         graph->current != nullptr && acceptsEvents(source->target);
     if (!accepts) releaseRetiredTarget(graph, source);
     if (source->retired.load(std::memory_order_acquire)) {
-      // The last act: the notes of the target close, then the source is
+      // The last act: the notes at the input close, then the source is
       // the control thread's again. A table too full for the flush waits
       // for the next block, as a release does.
       if (!releaseSource(graph, source, accepts, &budget)) continue;

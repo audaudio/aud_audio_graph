@@ -683,9 +683,9 @@ AUD_EXPORT uint32_t aud_event_source_capacity(const AudEventSource* source);
 
 // [any thread] Raises release: before the next drain the queue empties
 // (note offs and controllers at offset 0, note ons dropped and counted)
-// and the target's notes close (note offs, then CC64 = 0 and CC66 = 0 on
-// every group and channel the source delivered a sustain or soft pedal
-// on). A queue that does not fit into one block's event table empties
+// and the notes the target got at the input of the source close (note offs,
+// then CC64 = 0 and CC66 = 0 on every group and channel the source
+// delivered a sustain or soft pedal on); those at its other inputs go on. A queue that does not fit into one block's event table empties
 // over the blocks it takes; the notes close once it is empty. Idempotent.
 AUD_EXPORT void aud_event_source_release(AudEventSource* source);
 
