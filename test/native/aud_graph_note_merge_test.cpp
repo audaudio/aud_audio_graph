@@ -644,6 +644,32 @@ AUD_TEST(note_merge_goes_on_when_a_source_goes) {
             Arrivals({{128, off(0, 62, 3)}, {128, off(0, 60, 3)}}));
 }
 
+AUD_TEST(note_merge_goes_on_when_a_connection_goes) {
+  MergeFixture m;
+  m.strikeAgain(0);
+  const int32_t first = m.f.node("aud.test.emitter");
+  const int32_t second = m.f.node("aud.test.emitter");
+  m.f.commit([&] {
+    aud_graph_connect_events(m.f.graph, first, 0, m.merge, 0);
+    aud_graph_connect_events(m.f.graph, second, 0, m.merge, 1);
+  });
+  const auto play = [&m](int32_t node, uint32_t word) {
+    const AudEvent event = aud_event_ump(&word, 1, 0, 0);
+    aud_graph_send_event(m.f.graph, node, &event, nullptr, 0);
+  };
+  play(first, on(0, 60));
+  play(first, on(0, 62));
+  play(second, on(0, 62));
+  AUD_CHECK(m.next().size() == 2);
+  m.f.commit([&] {
+    aud_graph_disconnect_events(m.f.graph, first, 0, m.merge, 0);
+  });
+  AUD_CHECK(m.next() == Arrivals({{64, off(0, 60)}}));
+  // An emitter that is removed hands on the note off it gets.
+  m.f.commit([&] { aud_graph_remove_node(m.f.graph, second); });
+  AUD_CHECK(m.next() == Arrivals({{128, off(0, 62)}}));
+}
+
 AUD_TEST(note_merge_takes_no_more_notes_than_the_engine_keeps) {
   MergeFixture m;
   m.strikeAgain(0);

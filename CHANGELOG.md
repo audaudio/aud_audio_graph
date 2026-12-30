@@ -13,6 +13,7 @@
 ### Removed
 
 - Hand on the note offs of every removed node
+- End the notes that came over a removed connection
 
 ## 1.5.0 - 2026-12-27
 

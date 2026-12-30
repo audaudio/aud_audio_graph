@@ -396,6 +396,43 @@ bool closeNotes(AudGraph* graph, NodeInstance* instance, uint32_t node,
   return !full;
 }
 
+// Ends what an event input plays at the start of the block: its running
+// notes, and those that begin there with an event the table holds already.
+// Each gets one note off: a running note that such an event ends is not
+// closed again. What waits for a later time stays.
+void closeInput(AudGraph* graph, uint32_t node, uint32_t port) {
+  NodeInstance* instance = graph->current->nodes[node].instance;
+  const uint32_t count = graph->numBlockEvents;
+  const auto isMine = [node, port](const BlockEvent& entry) {
+    return entry.node == node && entry.event.port == port &&
+           entry.event.sample_offset == 0 && entry.event.type == AUD_EVENT_UMP;
+  };
+  for (uint32_t k = 0; k < count; ++k) {
+    const BlockEvent& entry = graph->blockEvents[k];
+    const uint32_t* words = entry.event.words;
+    // A note off ranks first only when it ends a running note (rankOf).
+    if (isMine(entry) && entry.rank == 0 &&
+        aud_ump_is_note_off(words[0], words[1])) {
+      instance->notes.remove(noteKey(entry.event));
+    }
+  }
+  closeNotes(graph, instance, node, port);
+  // The last event of a note in the table says whether it sounds. Its note
+  // off takes the sequence of that event and arrives behind it.
+  NoteTracker seen;
+  for (uint32_t k = count; k > 0; --k) {
+    const BlockEvent entry = graph->blockEvents[k - 1];
+    const uint32_t* words = entry.event.words;
+    if (!isMine(entry) || entry.rank != 2) continue;
+    const uint32_t key = noteKey(entry.event);
+    if (seen.contains(key)) continue;
+    seen.add(key);
+    if (aud_ump_is_note_on(words[0], words[1])) {
+      addBlockEvent(graph, node, noteOffOf(key), 0, entry.sequence);
+    }
+  }
+}
+
 // Notes a note on or off that a node which passes its events on handed
 // out of the graph, under the output it left on; a note on beyond the
 // tracker leaves all the same and is not closed (ticket 37).
@@ -1463,6 +1500,23 @@ void deliverDeferred(AudGraph* graph) {
   }
 }
 
+// Closes the notes at the inputs that lost a connection with the program
+// adopted last. The connection is gone, so no note off comes over it any
+// more; other connections into the same input begin again with their next
+// note on, because the tracker knows the input and not who plays it. It runs
+// behind the postponed events of parked nodes, which may hold a note on that
+// came over the connection.
+void closeDisconnected(AudGraph* graph) {
+  const Program* program = graph->current;
+  if (program == nullptr || program->revision == graph->closedRevision) return;
+  for (const ClosingInput& input : program->closing) {
+    if (input.revision <= graph->closedRevision) continue;
+    if (!acceptsEvents(program->nodes[input.node].instance)) continue;
+    closeInput(graph, input.node, input.port);
+  }
+  graph->closedRevision = program->revision;
+}
+
 // Places the popped events and applies the cancellations in their order.
 void deliverPopped(AudGraph* graph) {
   for (uint32_t i = 0; i < graph->numPopped; ++i) {
@@ -2407,6 +2461,7 @@ int32_t renderBlock(AudGraph* graph,
   }
   closePendingNotes(graph);
   deliverDeferred(graph);
+  closeDisconnected(graph);
   drainParams(graph);
   drainCommands(graph);
   captureTransport(graph, request);

@@ -261,3 +261,164 @@ AUD_TEST(a_release_beyond_the_table_keeps_the_notes_of_every_input) {
   f.render(64);
   AUD_CHECK(notesOf(recorder) == Notes({{2, 0, false, 5}}));
 }
+
+// ############################################################################
+// A connection that goes
+
+namespace {
+
+// Two emitters that play inputs of their own of one node.
+struct EmittersFixture {
+  Fixture f;
+  int32_t emitters[2];
+  int32_t node;
+  const void* recorder;
+
+  explicit EmittersFixture(uint32_t secondPort = 4) {
+    emitters[0] = f.node("aud.test.emitter");
+    emitters[1] = f.node("aud.test.emitter");
+    node = f.node("aud.test.inputs");
+    recorder = g_recorders.back();
+    f.commit([&] {
+      f.connect(node, AUD_GRAPH_NODE);
+      aud_graph_connect_events(f.graph, emitters[0], 0, node, 2);
+      aud_graph_connect_events(f.graph, emitters[1], 0, node, secondPort);
+    });
+    aud_graph_start(f.graph);
+  }
+
+  void play(uint32_t emitter, const AudEvent& event) {
+    AUD_CHECK(aud_graph_send_event(f.graph, emitters[emitter], &event, nullptr,
+                                   0) == AUD_OK);
+  }
+
+  int32_t disconnect(uint32_t emitter, uint32_t port) {
+    return f.commit([&] {
+      AUD_CHECK(aud_graph_disconnect_events(f.graph, emitters[emitter], 0,
+                                            node, port) == AUD_OK);
+    });
+  }
+
+  std::vector<Seen> render(uint32_t blocks = 1) {
+    g_records.clear();
+    for (uint32_t i = 0; i < blocks; ++i) f.render(64);
+    return notesOf(recorder);
+  }
+};
+
+}  // namespace
+
+AUD_TEST(a_removed_connection_closes_the_notes_of_its_input) {
+  EmittersFixture s;
+  s.play(0, noteOn(60));
+  s.play(0, noteOn(62));
+  s.play(1, noteOn(60));
+  AUD_CHECK(s.render().size() == 3);
+  s.disconnect(0, 2);
+  // In the block that adopts the change, at its input only, once.
+  AUD_CHECK(sorted(s.render()) ==
+            Notes({{2, 0, false, 60}, {2, 0, false, 62}}));
+  AUD_CHECK(s.render(3).empty());
+  // What the emitter plays afterwards goes nowhere; the other plays on.
+  s.play(0, noteOff(60));
+  s.play(1, noteOff(60));
+  AUD_CHECK(s.render() == Notes({{4, 0, false, 60}}));
+}
+
+AUD_TEST(a_connection_that_stays_closes_nothing) {
+  EmittersFixture s;
+  s.play(0, noteOn(60));
+  s.render();
+  // Taken away and made again in one transaction, it was never gone.
+  s.f.commit([&] {
+    aud_graph_disconnect_events(s.f.graph, s.emitters[0], 0, s.node, 2);
+    aud_graph_connect_events(s.f.graph, s.emitters[0], 0, s.node, 2);
+  });
+  AUD_CHECK(s.render(2).empty());
+  // A transaction that is rolled back removes nothing.
+  aud_graph_begin(s.f.graph);
+  aud_graph_disconnect_events(s.f.graph, s.emitters[0], 0, s.node, 2);
+  aud_graph_rollback(s.f.graph);
+  s.f.commit([] {});
+  AUD_CHECK(s.render(2).empty());
+  s.play(0, noteOff(60));
+  AUD_CHECK(s.render() == Notes({{2, 0, false, 60}}));
+}
+
+AUD_TEST(removed_connections_close_when_their_program_is_skipped) {
+  EmittersFixture s;
+  s.play(0, noteOn(60));
+  s.play(1, noteOn(64));
+  s.render();
+  // Three programs before the next block: the audio thread sees the last one
+  // only, which also closes what the first ones disconnected.
+  s.disconnect(0, 2);
+  s.disconnect(1, 4);
+  s.f.commit([&] {
+    aud_graph_connect_events(s.f.graph, s.emitters[0], 0, s.node, 2);
+  });
+  AUD_CHECK(sorted(s.render()) ==
+            Notes({{2, 0, false, 60}, {4, 0, false, 64}}));
+  // The connection made again plays, and no later program closes it.
+  s.play(0, noteOn(65));
+  AUD_CHECK(s.render() == Notes({{2, 0, true, 65}}));
+  s.f.commit([] {});
+  AUD_CHECK(s.render(2).empty());
+}
+
+AUD_TEST(a_removed_connection_closes_the_input_it_shared) {
+  // The tracker knows the input and not who plays it: the note of the other
+  // connection closes too, its next one sounds.
+  EmittersFixture s(2);
+  s.play(0, noteOn(60));
+  s.play(1, noteOn(64));
+  s.render();
+  s.disconnect(0, 2);
+  AUD_CHECK(sorted(s.render()) ==
+            Notes({{2, 0, false, 60}, {2, 0, false, 64}}));
+  s.play(1, noteOn(65));
+  AUD_CHECK(s.render() == Notes({{2, 0, true, 65}}));
+}
+
+AUD_TEST(a_removed_connection_of_the_graph_closes_what_the_host_played) {
+  InputsFixture s;
+  s.f.commit([&] {
+    aud_graph_connect_events(s.f.graph, AUD_GRAPH_NODE, 0, s.node, 6);
+  });
+  const AudEvent on = noteOn(60);
+  s.f.render(64, nullptr, &on, 1);
+  s.f.commit([&] {
+    aud_graph_disconnect_events(s.f.graph, AUD_GRAPH_NODE, 0, s.node, 6);
+  });
+  AUD_CHECK(s.render() == Notes({{6, 0, false, 60}}));
+}
+
+AUD_TEST(a_removed_connection_closes_a_note_a_parked_node_waits_for) {
+  // While a state call runs the node gets no events: a note on that came over
+  // the connection meanwhile is postponed, and closes behind itself.
+  Fixture f;
+  const int32_t emitter = f.node("aud.test.emitter");
+  const int32_t preset = f.node("aud.test.preset");
+  f.commit([&] {
+    f.connect(preset, AUD_GRAPH_NODE);
+    aud_graph_connect_events(f.graph, emitter, 0, preset, 0);
+  });
+  aud_graph_start(f.graph);
+  f.render(64);
+  g_lastPreset->duringStateCall = [&f, emitter] {
+    const AudEvent on = noteOn(60);
+    aud_graph_send_event(f.graph, emitter, &on, nullptr, 0);
+    f.render(64);
+  };
+  uint8_t state[16];
+  size_t size = 0;
+  AUD_CHECK(aud_graph_node_save_state(f.graph, preset, state, sizeof(state),
+                                      &size) == AUD_OK);
+  g_lastPreset->duringStateCall = nullptr;
+  AUD_CHECK(g_lastPreset->events == 0);
+  f.commit([&] {
+    aud_graph_disconnect_events(f.graph, emitter, 0, preset, 0);
+  });
+  f.render(64);
+  AUD_CHECK(g_lastPreset->events == 2 && g_lastPreset->held() == 0);
+}

@@ -371,6 +371,14 @@ struct Edge {
   std::atomic<bool> inactive{false};
 };
 
+// An event input that lost a connection while its node stays: the engine
+// closes the notes the node got there.
+struct DisconnectedInput {
+  int32_t node = 0;
+  uint32_t port = 0;
+  uint32_t revision = 0;  // of the program that brings it
+};
+
 // The topology the control thread edits.
 struct Topology {
   std::vector<AudioEdgeId> audio;
@@ -423,6 +431,13 @@ struct EventRoute {
   uint32_t toPort = 0;
 };
 
+// A DisconnectedInput inside a program.
+struct ClosingInput {
+  uint32_t node = 0;  // program node index
+  uint32_t port = 0;
+  uint32_t revision = 0;
+};
+
 // A node inside a program.
 struct ProgramNode {
   NodeInstance* instance = nullptr;
@@ -457,6 +472,9 @@ struct Program {
   std::vector<Edge*> fadeOut;  // retiring edges
   std::vector<NodeInstance*> retire;  // instances newly retired
   std::vector<EventRoute> routes;     // sorted by (fromNode, fromPort)
+  // The inputs that lost a connection with this program or with an earlier
+  // one the realtime thread may not have adopted.
+  std::vector<ClosingInput> closing;
   // The block events one event of the graph's event output becomes.
   uint32_t graphFanout = 0;
 };
@@ -600,6 +618,9 @@ struct AudGraph {
   // only these become routes of a retiring emitter, one the transaction
   // disconnected itself does not (ticket 26).
   std::vector<aud::EventEdgeId> workingDroppedEvents;
+  // The inputs that lost a connection, until the program that brought them
+  // is adopted: a pending program another one replaces takes none along.
+  std::vector<aud::DisconnectedInput> disconnected;
   bool transactionOpen = false;
   uint32_t nextRevision = 1;
   uint32_t outputLatency = 0;
@@ -611,6 +632,8 @@ struct AudGraph {
   std::atomic<aud::Program*> retired[aud::kRetiredPrograms]{};
   aud::Program* current = nullptr;  // realtime thread
   std::atomic<uint32_t> adoptedRevision{0};
+  // The program whose closing inputs are closed, realtime thread.
+  uint32_t closedRevision = 0;
 
   // Queues.
   std::unique_ptr<AudSpscQueue<aud::Command>> commands;

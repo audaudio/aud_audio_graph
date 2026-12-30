@@ -632,7 +632,10 @@ AUD_TEST(routes_emitted_events_to_nodes_and_to_the_control_thread) {
   f.render(256);
   aud_graph_send_event(f.graph, AUD_GRAPH_NODE, &on, nullptr, 0);
   f.render(256);
-  AUD_CHECK(g_records.size() == 2);
+  // Nothing comes over the removed connection any more; the engine closes
+  // the note that came over it.
+  AUD_CHECK(g_records.size() == 3);
+  AUD_CHECK(aud_ump_is_note_off(g_records.back().word0, 0));
 }
 
 AUD_TEST(filters_the_time_of_the_stream) {

@@ -509,9 +509,47 @@ void collect(AudGraph* graph) {
                routes.end());
 }
 
+// Notes the event inputs whose connection the open transaction removed and
+// whose node stays. A connection that goes with its removed emitter is none
+// of them: the emitter keeps the route until it is done and hands its note
+// offs on.
+void noteDisconnected(AudGraph* graph) {
+  const auto& kept = graph->working.events;
+  const auto& dropped = graph->workingDroppedEvents;
+  for (const EventEdgeId& id : graph->topology.events) {
+    if (id.to == AUD_GRAPH_NODE) continue;
+    if (std::find(kept.begin(), kept.end(), id) != kept.end()) continue;
+    if (std::find(dropped.begin(), dropped.end(), id) != dropped.end()) {
+      continue;
+    }
+    graph->disconnected.push_back({id.to, id.toPort, graph->nextRevision});
+  }
+}
+
+// Lists in a program the inputs that lost a connection and that the realtime
+// thread did not close yet; one whose node retired closes with the node.
+void listClosing(AudGraph* graph, Program* program) {
+  auto& inputs = graph->disconnected;
+  const uint32_t adopted =
+      graph->adoptedRevision.load(std::memory_order_acquire);
+  inputs.erase(std::remove_if(inputs.begin(), inputs.end(),
+                              [adopted](const DisconnectedInput& input) {
+                                return input.revision <= adopted;
+                              }),
+               inputs.end());
+  for (const DisconnectedInput& input : inputs) {
+    for (uint32_t i = 0; i < program->nodes.size(); ++i) {
+      if (program->nodes[i].instance->handle != input.node) continue;
+      program->closing.push_back({i, input.port, input.revision});
+      break;
+    }
+  }
+}
+
 // Publishes a compiled program; the realtime thread adopts it at the next
 // block start.
 void publish(AudGraph* graph, Program* program) {
+  listClosing(graph, program);
   program->revision = graph->nextRevision++;
   graph->hasProgram = true;
   graph->outputLatency = program->outputLatency;
@@ -1586,6 +1624,7 @@ AUD_EXPORT int32_t aud_graph_commit(AudGraph* graph) {
     graph->zombieEventEdges.resize(zombiesBefore);
     return error;
   }
+  noteDisconnected(graph);
   graph->topology = graph->working;
   graph->workingRemoved.clear();
   graph->workingDroppedEvents.clear();
