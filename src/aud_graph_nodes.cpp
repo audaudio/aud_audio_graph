@@ -20,6 +20,7 @@
 
 #include "aud_graph_internal.hpp"
 #include "aud_graph_note_map.hpp"
+#include "aud_graph_note_merge.hpp"
 #include "aud_graph_tap.hpp"
 #include "aud_node_base.hpp"
 #include "aud_ump.h"
@@ -723,6 +724,91 @@ const AudNodeDescriptor kNoteMapDescriptor = {
     &kNoteMapVTable,
 };
 
+// ............................................................................
+// aud.graph.note_merge: see aud_graph_note_merge.hpp.
+
+#define AUD_NOTE_MERGE_INPUT(n)                                 \
+  {sizeof(AudEventPortDescriptor), "in" #n, "Input " #n,        \
+   AUD_EVENT_PORT_MIDI | AUD_EVENT_PORT_CONTROL, 0}
+
+const AudEventPortDescriptor kNoteMergeEventInputs[] = {
+    AUD_NOTE_MERGE_INPUT(1), AUD_NOTE_MERGE_INPUT(2),
+    AUD_NOTE_MERGE_INPUT(3), AUD_NOTE_MERGE_INPUT(4),
+    AUD_NOTE_MERGE_INPUT(5), AUD_NOTE_MERGE_INPUT(6),
+    AUD_NOTE_MERGE_INPUT(7), AUD_NOTE_MERGE_INPUT(8),
+    AUD_NOTE_MERGE_INPUT(9), AUD_NOTE_MERGE_INPUT(10),
+    AUD_NOTE_MERGE_INPUT(11), AUD_NOTE_MERGE_INPUT(12),
+    AUD_NOTE_MERGE_INPUT(13), AUD_NOTE_MERGE_INPUT(14),
+    AUD_NOTE_MERGE_INPUT(15), AUD_NOTE_MERGE_INPUT(16),
+    AUD_NOTE_MERGE_INPUT(17), AUD_NOTE_MERGE_INPUT(18),
+    AUD_NOTE_MERGE_INPUT(19), AUD_NOTE_MERGE_INPUT(20),
+    AUD_NOTE_MERGE_INPUT(21), AUD_NOTE_MERGE_INPUT(22),
+    AUD_NOTE_MERGE_INPUT(23), AUD_NOTE_MERGE_INPUT(24),
+    AUD_NOTE_MERGE_INPUT(25), AUD_NOTE_MERGE_INPUT(26),
+    AUD_NOTE_MERGE_INPUT(27), AUD_NOTE_MERGE_INPUT(28),
+    AUD_NOTE_MERGE_INPUT(29), AUD_NOTE_MERGE_INPUT(30),
+    AUD_NOTE_MERGE_INPUT(31), AUD_NOTE_MERGE_INPUT(32),
+    AUD_NOTE_MERGE_INPUT(33), AUD_NOTE_MERGE_INPUT(34),
+    AUD_NOTE_MERGE_INPUT(35), AUD_NOTE_MERGE_INPUT(36),
+    AUD_NOTE_MERGE_INPUT(37), AUD_NOTE_MERGE_INPUT(38),
+    AUD_NOTE_MERGE_INPUT(39), AUD_NOTE_MERGE_INPUT(40),
+    AUD_NOTE_MERGE_INPUT(41), AUD_NOTE_MERGE_INPUT(42),
+    AUD_NOTE_MERGE_INPUT(43), AUD_NOTE_MERGE_INPUT(44),
+    AUD_NOTE_MERGE_INPUT(45), AUD_NOTE_MERGE_INPUT(46),
+    AUD_NOTE_MERGE_INPUT(47), AUD_NOTE_MERGE_INPUT(48),
+    AUD_NOTE_MERGE_INPUT(49), AUD_NOTE_MERGE_INPUT(50),
+    AUD_NOTE_MERGE_INPUT(51), AUD_NOTE_MERGE_INPUT(52),
+    AUD_NOTE_MERGE_INPUT(53), AUD_NOTE_MERGE_INPUT(54),
+    AUD_NOTE_MERGE_INPUT(55), AUD_NOTE_MERGE_INPUT(56),
+    AUD_NOTE_MERGE_INPUT(57), AUD_NOTE_MERGE_INPUT(58),
+    AUD_NOTE_MERGE_INPUT(59), AUD_NOTE_MERGE_INPUT(60),
+    AUD_NOTE_MERGE_INPUT(61), AUD_NOTE_MERGE_INPUT(62),
+    AUD_NOTE_MERGE_INPUT(63), AUD_NOTE_MERGE_INPUT(64),
+};
+
+static_assert(sizeof(kNoteMergeEventInputs) ==
+                  AUD_NOTE_MERGE_NUM_INPUTS * sizeof(AudEventPortDescriptor),
+              "The table has one entry per input");
+
+const AudEventPortDescriptor kNoteMergeEventOutputs[] = {
+    {sizeof(AudEventPortDescriptor), "out", "Output",
+     AUD_EVENT_PORT_MIDI | AUD_EVENT_PORT_CONTROL, 0},
+};
+
+const AudParamDescriptor kNoteMergeParams[] = {
+    {sizeof(AudParamDescriptor), "retrigger", "Retrigger", "", 0.0f,
+     kRetriggerEveryChannel, kRetriggerEveryChannel, AUD_PARAM_STEPPED, 65536,
+     0},
+};
+
+const AudNodeVTable kNoteMergeVTable = AudNodeVTableFor<NoteMerge>::vtable();
+
+const AudNodeDescriptor kNoteMergeDescriptor = {
+    sizeof(AudNodeDescriptor),
+    AUD_ABI_VERSION_MAJOR,
+    AUD_ABI_VERSION_MINOR,
+    1,
+    AUD_GRAPH_NOTE_MERGE_TYPE_ID,
+    "Note Merge",
+    "Audanika",
+    AUD_NODE_CAP_VARIABLE_BLOCK | AUD_NODE_CAP_EVENTS |
+        AUD_NODE_CAP_EVENT_OUTPUT,
+    0,
+    0,
+    0,
+    nullptr,
+    nullptr,
+    AUD_NOTE_MERGE_NUM_INPUTS,
+    1,
+    kNoteMergeEventInputs,
+    kNoteMergeEventOutputs,
+    AUD_NOTE_MERGE_NUM_PARAMS,
+    0,
+    kNoteMergeParams,
+    nullptr,
+    &kNoteMergeVTable,
+};
+
 }  // namespace
 
 const AudNodeDescriptor& tapDescriptor() { return kTapDescriptor; }
@@ -731,7 +817,7 @@ int32_t registerReferenceNodes(const AudHostApi* host) {
   const AudNodeDescriptor* descriptors[] = {
       &kTapDescriptor,    &kOscillatorDescriptor,   &kMixerDescriptor,
       &kFilterDescriptor, &kChannelSplitDescriptor, &kPanDescriptor,
-      &kNoteMapDescriptor};
+      &kNoteMapDescriptor, &kNoteMergeDescriptor};
   for (const AudNodeDescriptor* descriptor : descriptors) {
     const int32_t result = host->register_node_type(host->host, descriptor);
     if (result != AUD_OK) return result;

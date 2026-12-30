@@ -51,6 +51,7 @@ typedef struct AudGraph AudGraph;
 #define AUD_GRAPH_CHANNEL_SPLIT_TYPE_ID "aud.graph.channel_split"
 #define AUD_GRAPH_PAN_TYPE_ID "aud.graph.pan"
 #define AUD_GRAPH_NOTE_MAP_TYPE_ID "aud.graph.note_map"
+#define AUD_GRAPH_NOTE_MERGE_TYPE_ID "aud.graph.note_merge"
 
 // The handle of the graph itself.
 #define AUD_GRAPH_NODE 0
@@ -131,6 +132,12 @@ enum {
   AUD_NOTE_MAP_PARAM_SHIFT = 3,        // -48 to 48
   AUD_NOTE_MAP_PARAM_CHANNEL_OUT = 4,  // 0 to 16
   AUD_NOTE_MAP_NUM_PARAMS = 5,
+  // The note merge: its event inputs, one per source, and the channels on
+  // which a note on of a tone that sounds strikes it again, as a mask, bit n
+  // for MIDI channel n + 1; on the others it is dropped.
+  AUD_NOTE_MERGE_NUM_INPUTS = 64,
+  AUD_NOTE_MERGE_PARAM_RETRIGGER = 0,  // 0 to 65535, 65535 by default
+  AUD_NOTE_MERGE_NUM_PARAMS = 1,
 };
 
 // How a graph is created. Zero means the default.
@@ -683,10 +690,11 @@ AUD_EXPORT uint32_t aud_event_source_capacity(const AudEventSource* source);
 
 // [any thread] Raises release: before the next drain the queue empties
 // (note offs and controllers at offset 0, note ons dropped and counted)
-// and the notes the target got at the input of the source close (note offs,
-// then CC64 = 0 and CC66 = 0 on every group and channel the source
-// delivered a sustain or soft pedal on); those at its other inputs go on. A queue that does not fit into one block's event table empties
-// over the blocks it takes; the notes close once it is empty. Idempotent.
+// and the notes the target got at the input of the source close (note
+// offs, then CC64 = 0 and CC66 = 0 on every group and channel the source
+// delivered a sustain or soft pedal on); those at its other inputs go on.
+// A queue that does not fit into one block's event table empties over the
+// blocks it takes; the notes close once it is empty. Idempotent.
 AUD_EXPORT void aud_event_source_release(AudEventSource* source);
 
 // [any thread] Copies the counters.

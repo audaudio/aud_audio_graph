@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Added
+
+- Add a node that merges the notes of several sources
+
 ### Changed
 
 - Close the notes of one event input of a node

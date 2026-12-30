@@ -66,6 +66,7 @@ void main() {
         'aud.graph.channel_split',
         'aud.graph.pan',
         'aud.graph.note_map',
+        'aud.graph.note_merge',
         'aud.core.gain',
       ]);
       expect(graph.nodeType('aud.graph.filter')?.params.length, 3);

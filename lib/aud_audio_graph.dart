@@ -30,6 +30,7 @@ export 'src/aud_histogram.dart';
 export 'src/aud_load.dart';
 export 'src/aud_node_message.dart';
 export 'src/aud_note_map.dart';
+export 'src/aud_note_merge.dart';
 export 'src/aud_pan.dart';
 export 'src/aud_remote_graph.dart';
 export 'src/aud_tap.dart';

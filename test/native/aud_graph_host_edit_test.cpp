@@ -917,9 +917,15 @@ AUD_TEST(host_lists_the_node_types) {
   AUD_CHECK(types.array.size() ==
             static_cast<size_t>(aud_graph_num_node_types(f.graph)));
   const aud::Json* preset = nullptr;
+  const aud::Json* merge = nullptr;
   for (const aud::Json& type : types.array) {
     if (type.find("typeId")->string == "aud.test.preset") preset = &type;
+    if (type.find("typeId")->string == AUD_GRAPH_NOTE_MERGE_TYPE_ID) {
+      merge = &type;
+    }
   }
+  AUD_CHECK(merge != nullptr && merge->find("eventInputs")->array.size() ==
+                                    AUD_NOTE_MERGE_NUM_INPUTS);
   AUD_CHECK(preset != nullptr);
   AUD_CHECK(preset->find("version")->number == 2);
   AUD_CHECK(preset->find("params")->array[1].find("max")->number == 100);
