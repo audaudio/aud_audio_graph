@@ -5,6 +5,7 @@
 ### Fixed
 
 - Fix cancelling an event due in the block of the call
+- Fix the order of events that waited for a parked node
 
 ## 1.6.0 - 2026-12-30
 

@@ -175,7 +175,8 @@ abstract interface class AudGraph implements AudGraphClient {
 
   /// The state blob of [node], whose type saves its state; throws an
   /// [AudGraphException] otherwise. While the graph runs, the node is
-  /// parked for the call: a block rendered meanwhile skips it.
+  /// parked for the call: a block rendered meanwhile skips it, and its events
+  /// wait for its next block, in the order of their times.
   Uint8List saveState(AudNode node);
 
   /// Restores the state blob [data] of [node], written by [version] of the

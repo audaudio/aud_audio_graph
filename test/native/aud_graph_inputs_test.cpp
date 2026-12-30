@@ -8,6 +8,9 @@
 // has its running notes, so the same key at two inputs is two notes. They are
 // delivered, ranked, taken back and closed input by input.
 
+#include <algorithm>
+#include <functional>
+#include <random>
 #include <utility>
 #include <vector>
 
@@ -476,20 +479,39 @@ struct ParkedFixture {
     f.render(64);
   }
 
-  // Sends events to a node and renders the block while the state call runs:
-  // what reaches the parked node waits for its next block.
-  void sendWhileParked(int32_t to, const std::vector<AudEvent>& events) {
-    g_duringStateCall = [&] {
-      for (const AudEvent& event : events) {
-        AUD_CHECK(aud_graph_send_event(f.graph, to, &event, nullptr, 0) == AUD_OK);
-      }
-      f.render(64);
-    };
+  // Does something while a state call of the node runs: what reaches the node
+  // in a block rendered meanwhile waits for its next block.
+  void whileParked(const std::function<void()>& body) {
+    g_duringStateCall = body;
     float state = 0;
     size_t size = 0;
     AUD_CHECK(aud_graph_node_save_state(f.graph, node, &state, sizeof(state),
                                         &size) == AUD_OK);
     g_duringStateCall = nullptr;
+  }
+
+  // Sends events to a node and renders the block while the state call runs.
+  void sendWhileParked(int32_t to, const std::vector<AudEvent>& events) {
+    whileParked([&] {
+      for (const AudEvent& event : events) send(to, event);
+      f.render(64);
+    });
+  }
+
+  void send(int32_t to, const AudEvent& event) {
+    AUD_CHECK(aud_graph_send_event(f.graph, to, &event, nullptr, 0) == AUD_OK);
+  }
+
+  void send(int32_t to, const AudEvent& event, int64_t sample) {
+    const AudTimestamp at = atSample(sample);
+    AUD_CHECK(aud_graph_send_event(f.graph, to, &event, &at, 0) == AUD_OK);
+  }
+
+  // Renders a block and returns the first words of what the node got in it.
+  std::vector<uint32_t> render() {
+    g_lastPreset->heard.clear();
+    f.render(64);
+    return g_lastPreset->heard;
   }
 
   uint32_t held() const { return g_lastPreset->held(); }
@@ -511,6 +533,101 @@ AUD_TEST(a_removed_connection_closes_what_a_parked_node_waits_for) {
   AUD_CHECK(p.held() == 0);
   // The four that waited and one note off for 62.
   AUD_CHECK(g_lastPreset->events == before + 5);
+}
+
+// ############################################################################
+// The order of what waited for a parked node
+
+AUD_TEST(events_wait_for_a_parked_node_in_the_order_of_their_times) {
+  using Words = std::vector<uint32_t>;
+  // The first block ended at 64.
+  ParkedFixture p;
+  p.whileParked([&] {
+    p.send(p.node, noteOff(60), 100);
+    p.send(p.node, noteOn(60), 80);
+    p.f.render(64);
+  });
+  AUD_CHECK(p.render() == Words({on(60), off(60)}));
+  AUD_CHECK(p.held() == 0);
+  // Over several blocks, and up to an event at the start of the block that
+  // brings them: it comes after what waited, whenever it was sent.
+  p.whileParked([&] {
+    p.send(p.node, noteOff(62), 384);
+    p.send(p.node, noteOn(64), 325);
+    p.send(p.node, noteOff(60), 330);
+    p.send(p.node, noteOn(62), 200);
+    p.send(p.node, noteOn(60), 270);
+    for (int i = 0; i < 3; ++i) p.f.render(64);
+  });
+  AUD_CHECK(p.render() ==
+            Words({on(62), on(60), on(64), off(60), off(62)}));
+  AUD_CHECK(p.held() == 1);
+}
+
+AUD_TEST(what_a_node_in_front_hands_a_parked_node_waits_at_its_time_too) {
+  using Words = std::vector<uint32_t>;
+  // One tone goes to the node itself and ends over the one in front, another
+  // the other way round.
+  ParkedFixture p;
+  p.whileParked([&] {
+    p.send(p.node, noteOn(60), 80);
+    p.send(p.emitter, noteOff(60), 100);
+    p.send(p.emitter, noteOn(62), 90);
+    p.send(p.node, noteOff(62), 110);
+    p.f.render(64);
+  });
+  AUD_CHECK(p.render() == Words({on(60), on(62), off(60), off(62)}));
+  AUD_CHECK(p.held() == 0);
+}
+
+AUD_TEST(what_waited_comes_behind_a_note_off_of_its_own_time) {
+  using Words = std::vector<uint32_t>;
+  // A tone that runs is ended and struck again at one sample while the node is
+  // parked: the rule of one sample holds for what waits as well.
+  ParkedFixture p;
+  p.send(p.node, noteOn(60));
+  AUD_CHECK(p.render() == Words({on(60)}));
+  p.whileParked([&] {
+    p.send(p.node, noteOn(60), 150);
+    p.send(p.node, noteOff(60), 150);
+    p.f.render(64);
+  });
+  AUD_CHECK(p.render() == Words({off(60), on(60)}));
+  AUD_CHECK(p.held() == 1);
+}
+
+AUD_TEST(a_parked_node_gets_its_events_in_the_order_of_a_free_one) {
+  // Every event at a sample of its own, sent in any order to the node itself or
+  // to the one in front.
+  for (uint32_t seed = 1; seed <= 50; ++seed) {
+    std::vector<uint32_t> heard[2];
+    for (const bool parks : {false, true}) {
+      ParkedFixture p;
+      std::mt19937 random(seed);
+      std::vector<uint32_t> places(400);
+      for (uint32_t k = 0; k < places.size(); ++k) places[k] = k;
+      std::shuffle(places.begin(), places.end(), random);
+      for (const uint32_t k : places) {
+        const AudEvent event = k % 2 == 0 ? noteOn(k / 2 % 128) : noteOff(k / 2 % 128);
+        p.send(random() % 2 == 0 ? p.node : p.emitter, event, 100 + 5 * k);
+      }
+      while (aud_graph_sample_position(p.f.graph) < 2200) {
+        const uint32_t blocks = 1 + random() % 4;
+        const auto render = [&] {
+          for (uint32_t i = 0; i < blocks; ++i) p.f.render(64);
+        };
+        if (parks && random() % 2 == 0) {
+          p.whileParked(render);
+        } else {
+          render();
+        }
+      }
+      p.f.render(64);
+      heard[parks ? 1 : 0] = g_lastPreset->heard;
+      AUD_CHECK(p.held() == 0);
+    }
+    AUD_CHECK(heard[0].size() == 400 && heard[0] == heard[1]);
+  }
 }
 
 // ############################################################################

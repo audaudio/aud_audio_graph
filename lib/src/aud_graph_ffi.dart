@@ -353,7 +353,8 @@ class AudGraphFfi implements AudGraph {
 
   /// The state blob of [node], whose type saves its state; throws an
   /// [AudGraphException] otherwise. While the graph runs, the node is
-  /// parked for the call: a block rendered meanwhile skips it.
+  /// parked for the call: a block rendered meanwhile skips it, and its events
+  /// wait for its next block, in the order of their times.
   @override
   Uint8List saveState(AudNode node) {
     final size = calloc<Size>();

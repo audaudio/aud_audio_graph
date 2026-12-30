@@ -393,8 +393,9 @@ external int aud_graph_node_load_state(
 /// save_state as [offline]: while the graph runs, the node is parked for
 /// the call so that no realtime call of it overlaps - a block rendered
 /// meanwhile skips its process call and clears its outputs; its parameter
-/// changes, events and transport resets wait for its next block. Not
-/// running, the call goes straight through.
+/// changes, events and transport resets wait for its next block, which gets
+/// the events at its start in the order of their times. Not running, the call
+/// goes straight through.
 @ffi.Native<
   ffi.Int32 Function(
     ffi.Pointer<AudGraph>,

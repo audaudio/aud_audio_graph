@@ -417,7 +417,8 @@ Plugin-Shells tun (plugin-002):
   Events, die der Graph an seinen Event-Eingang sendet, und nehmen ein
   Freewheel-Flag.
 - `aud_graph_node_save_state` und `aud_graph_node_load_state` parken einen
-  Node eines laufenden Graphen für den Aufruf.
+  Node eines laufenden Graphen für den Aufruf; seine Events warten auf seinen
+  nächsten Block, in der Reihenfolge ihrer Zeiten.
 
 Dart kapselt ihn als `AudHost`; `AudGraph` hat `saveState`, `loadState`,
 `addAsset`, `assetPath`, `outputTail` und schreibt die State-Blobs in

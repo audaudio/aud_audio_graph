@@ -448,8 +448,9 @@ AUD_EXPORT uint32_t aud_graph_output_tail(AudGraph* graph);
 // save_state as [offline]: while the graph runs, the node is parked for
 // the call so that no realtime call of it overlaps - a block rendered
 // meanwhile skips its process call and clears its outputs; its parameter
-// changes, events and transport resets wait for its next block. Not
-// running, the call goes straight through.
+// changes, events and transport resets wait for its next block, which gets
+// the events at its start in the order of their times. Not running, the call
+// goes straight through.
 AUD_EXPORT int32_t aud_graph_node_save_state(AudGraph* graph, int32_t node,
                                              void* buffer, size_t capacity,
                                              size_t* size);

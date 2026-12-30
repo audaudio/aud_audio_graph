@@ -395,7 +395,8 @@ The C API `aud_host_*` runs a graph without Dart, as the plugin shells do
   `aud_host_render` and `aud_graph_render_host` hand the events the graph
   sends to its event input to the host and take a freewheel flag.
 - `aud_graph_node_save_state` and `aud_graph_node_load_state` park a node
-  of a running graph for the call.
+  of a running graph for the call; its events wait for its next block, in the
+  order of their times.
 
 Dart wraps it as `AudHost`; `AudGraph` has `saveState`, `loadState`,
 `addAsset`, `assetPath`, `outputTail` and writes the state blobs into
