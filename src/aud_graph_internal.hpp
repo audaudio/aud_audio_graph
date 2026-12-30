@@ -350,6 +350,14 @@ struct EventEdgeId {
   }
 };
 
+// An event connection a transaction removed itself - not with one of its
+// nodes -, until the realtime thread runs a program without it: its target
+// still sounds the notes that came over it.
+struct RemovedEventEdge {
+  EventEdgeId id;
+  uint32_t revision = 0;  // of the first program without it
+};
+
 // An audio connection with its state (graph-003): shared by every program
 // that contains it, so fades and alignment delays survive a recompile.
 struct Edge {
@@ -423,6 +431,13 @@ struct EventRoute {
   uint32_t toPort = 0;
 };
 
+// An event input whose connection went: the adoption closes its notes.
+struct ClosedInput {
+  NodeInstance* instance = nullptr;
+  uint32_t port = 0;
+  uint32_t revision = 0;  // of the first program without the connection
+};
+
 // A node inside a program.
 struct ProgramNode {
   NodeInstance* instance = nullptr;
@@ -457,6 +472,7 @@ struct Program {
   std::vector<Edge*> fadeOut;  // retiring edges
   std::vector<NodeInstance*> retire;  // instances newly retired
   std::vector<EventRoute> routes;     // sorted by (fromNode, fromPort)
+  std::vector<ClosedInput> closedInputs;
   // The block events one event of the graph's event output becomes.
   uint32_t graphFanout = 0;
 };
@@ -593,6 +609,10 @@ struct AudGraph {
   // retiring node keeps them until it is done, so that the note offs it
   // forwards while it closes its notes arrive (ticket 26).
   std::vector<aud::EventEdgeId> zombieEventEdges;
+  // The event connections transactions removed which the realtime thread may
+  // still run: each program names their inputs, so that one it never sees
+  // loses none.
+  std::vector<aud::RemovedEventEdge> removedEventEdges;
   aud::Topology topology;
   aud::Topology working;
   std::vector<int32_t> workingRemoved;

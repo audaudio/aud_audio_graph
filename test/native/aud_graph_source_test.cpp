@@ -744,13 +744,14 @@ AUD_TEST(a_route_the_transaction_disconnected_does_not_survive_the_emitter) {
   f.takeAll();
   // The transaction disconnects the emitter from the recorder and removes
   // it: only the route its removal dropped - to the graph's event input -
-  // stays while it closes its notes; the recorder gets nothing.
+  // stays while it closes its notes; the recorder gets nothing from it, only
+  // the one note off with which the engine ends what came over the route.
   f.commit([&] {
     AUD_CHECK(aud_graph_disconnect_events(f.graph, emitter, 0, recorder, 0) == AUD_OK);
     aud_graph_remove_node(f.graph, emitter);
   });
   for (int i = 0; i < 4; ++i) f.render(256);
-  AUD_CHECK(g_records.size() == 1);
+  AUD_CHECK(g_records.size() == 2 && isNoteOff(g_records[1]));
   uint32_t forwarded = 0;
   uint32_t done = 0;
   for (const AudGraphNotification& n : f.takeAll()) {
@@ -766,7 +767,7 @@ AUD_TEST(a_route_the_transaction_disconnected_does_not_survive_the_emitter) {
   aud_graph_rollback(f.graph);
   aud_graph_send_event(f.graph, second, &on, nullptr, 0);
   f.render(256);
-  AUD_CHECK(g_records.size() == 2);
+  AUD_CHECK(g_records.size() == 3);
 }
 
 // ############################################################################

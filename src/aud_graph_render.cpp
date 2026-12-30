@@ -400,6 +400,65 @@ bool closeNotes(AudGraph* graph, NodeInstance* instance, uint32_t node,
   return closed;
 }
 
+// The last note message of a key among the events a block has at its start.
+struct LastNote {
+  uint32_t key = 0;
+  uint32_t rank = 0;
+  uint64_t sequence = 0;
+  bool isOn = false;
+};
+
+// Finds the last note messages the table brings to one event input of a node
+// at the start of the block, one per key, in the order the sort gives them;
+// `last` takes as many as a tracker does. Returns how many there are.
+uint32_t lastNotesAt(const AudGraph* graph, uint32_t node, uint32_t input,
+                     LastNote* last) {
+  uint32_t count = 0;
+  for (uint32_t i = 0; i < graph->numBlockEvents; ++i) {
+    const BlockEvent& entry = graph->blockEvents[i];
+    const AudEvent& event = entry.event;
+    if (entry.node != node || event.port != input ||
+        event.sample_offset != 0 || event.type != AUD_EVENT_UMP) {
+      continue;
+    }
+    const bool isOn = aud_ump_is_note_on(event.words[0], event.words[1]);
+    if (!isOn && !aud_ump_is_note_off(event.words[0], event.words[1])) continue;
+    const uint32_t key = noteKey(event);
+    uint32_t k = 0;
+    while (k < count && last[k].key != key) ++k;
+    if (k == NoteTracker::kCapacity) continue;
+    // Of two with the same rank and sequence the later one in the table wins.
+    if (k < count && (entry.rank < last[k].rank ||
+                      (entry.rank == last[k].rank &&
+                       entry.sequence < last[k].sequence))) {
+      continue;
+    }
+    last[k] = {key, entry.rank, entry.sequence, isOn};
+    count = std::max(count, k + 1);
+  }
+  return count;
+}
+
+// Closes the notes of one event input at the start of the block, those that
+// run and those the table begins there by now - postponed for a parked node,
+// or sent ahead of the call -, with one note off each. What comes later in the
+// block goes on. For an input the control side closes and one whose connection
+// went.
+void closeInput(AudGraph* graph, NodeInstance* instance, uint32_t input) {
+  const uint32_t node = instance->rtIndex;
+  LastNote last[NoteTracker::kCapacity];
+  const uint32_t count = lastNotesAt(graph, node, input, last);
+  NoteTracker& notes = instance->notes;
+  // A running note the block ends already needs no second note off.
+  for (uint32_t i = 0; i < count; ++i) notes.remove(last[i].key);
+  closeNotes(graph, instance, node, input);
+  // The note off stands right behind the note on it ends.
+  for (uint32_t i = 0; i < count; ++i) {
+    if (!last[i].isOn) continue;
+    addBlockEvent(graph, node, noteOffOf(last[i].key), 0, last[i].sequence);
+  }
+}
+
 // Notes a note on or off that a node which passes its events on handed
 // out of the graph, under the output it left on; a note on beyond the
 // tracker leaves all the same and is not closed (ticket 37).
@@ -517,6 +576,21 @@ void adoptPending(AudGraph* graph) {
   AudGraphNotification n = makeNotification(graph, AUD_NOTIFY_REVISION);
   n.revision = program->revision;
   notify(graph, n);
+}
+
+// Closes the inputs whose event connection went with a program after the one
+// with the revision `before`, once the events postponed for parked nodes are in
+// the table: over the connection their note offs would arrive no more. The
+// tracker knows the input a note came in on and not its connection, so the
+// notes of every connection to the input end.
+void closeInputsWithoutConnection(AudGraph* graph, uint32_t before) {
+  const Program* program = graph->current;
+  if (program == nullptr || program->revision == before) return;
+  for (const ClosedInput& closed : program->closedInputs) {
+    if (closed.revision > before) {
+      closeInput(graph, closed.instance, closed.port);
+    }
+  }
 }
 
 // ............................................................................
@@ -2400,6 +2474,7 @@ int32_t renderBlock(AudGraph* graph,
   resetScratch(graph);
   computeStreamTime(graph, request);
   measurePeriod(graph, start, frames);
+  const uint32_t before = graph->adoptedRevision.load(std::memory_order_relaxed);
   adoptPending(graph);
   resetNodeRanges(graph);
   if (!graph->stateObserved) {
@@ -2410,6 +2485,7 @@ int32_t renderBlock(AudGraph* graph,
   }
   closePendingNotes(graph);
   deliverDeferred(graph);
+  closeInputsWithoutConnection(graph, before);
   drainParams(graph);
   drainCommands(graph);
   captureTransport(graph, request);

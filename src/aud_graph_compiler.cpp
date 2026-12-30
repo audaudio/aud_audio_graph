@@ -82,6 +82,7 @@ class Compiler {
     assignPool();
     buildBuses();
     buildRoutes();
+    listClosedInputs();
     finish();
     return program_.release();
   }
@@ -695,6 +696,24 @@ class Compiler {
 
   // ..........................................................................
   // The adoption lists and the references
+
+  // The inputs of living nodes whose event connection is gone. One that came
+  // back before the realtime thread missed it closes nothing.
+  void listClosedInputs() {
+    for (const RemovedEventEdge& removed : graph_->removedEventEdges) {
+      const auto to = nodeIndex_.find(removed.id.to);
+      if (to == nodeIndex_.end() || instanceAt(to->second)->retired) continue;
+      const auto& events = topology_.events;
+      if (std::find(events.begin(), events.end(), removed.id) != events.end()) {
+        continue;
+      }
+      ClosedInput closed;
+      closed.instance = instanceAt(to->second);
+      closed.port = removed.id.toPort;
+      closed.revision = removed.revision;
+      program_->closedInputs.push_back(closed);
+    }
+  }
 
   void finish() {
     program_->first = !graph_->hasProgram;

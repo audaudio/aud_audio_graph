@@ -485,7 +485,11 @@ AUD_EXPORT int32_t aud_graph_connect_events(AudGraph* graph, int32_t from,
                                             uint32_t from_port, int32_t to,
                                             uint32_t to_port);
 
-// [control] Removes an event connection.
+// [control] Removes an event connection. The notes that sound at the event
+// input it led to end with the block that takes the commit, with one note off
+// each, for their own could arrive no more: all of them, also those of another
+// connection to that input. A connection that goes with the node in front of it
+// closes nothing: that node hands on the note offs it gets.
 AUD_EXPORT int32_t aud_graph_disconnect_events(AudGraph* graph, int32_t from,
                                                uint32_t from_port, int32_t to,
                                                uint32_t to_port);

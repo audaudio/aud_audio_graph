@@ -174,7 +174,8 @@ class AudGraphTransaction {
     edits.add((kind: AudEditKind.connectEvents, what: connection));
   }
 
-  /// Removes an event connection.
+  /// Removes an event connection. The notes that sound at the input it led to
+  /// end with it, also those of another connection to that input.
   void disconnectEvents(
     AudNode from,
     AudNode to, {

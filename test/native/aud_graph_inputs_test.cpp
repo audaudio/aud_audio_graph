@@ -45,6 +45,11 @@ struct InputsFixture {
     return aud_graph_send_event(f.graph, node, &event, at, id);
   }
 
+  // Plays a node in front.
+  void play(int32_t source, const AudEvent& event) {
+    AUD_CHECK(aud_graph_send_event(f.graph, source, &event, nullptr, 0) == AUD_OK);
+  }
+
   // Renders a block and returns what arrived in it.
   Arrived render(uint32_t frames = 64) {
     g_records.clear();
@@ -221,4 +226,207 @@ AUD_TEST(a_release_of_a_source_closes_its_input_alone) {
     aud_graph_start(i.f.graph);
     AUD_CHECK(i.render() == Arrived({{1, off(60)}, {1, off(64)}}));
   }
+}
+
+// ############################################################################
+// A removed connection
+
+namespace {
+
+// Two emitters in front of the test node: the first at input 5, the second at
+// an input a test names.
+struct ConnectedFixture : InputsFixture {
+  int32_t first;
+  int32_t second;
+  uint32_t secondPort;
+
+  explicit ConnectedFixture(uint32_t port = 2)
+      : first(f.node("aud.test.emitter")),
+        second(f.node("aud.test.emitter")),
+        secondPort(port) {
+    f.commit([&] {
+      aud_graph_connect_events(f.graph, first, 0, node, 5);
+      aud_graph_connect_events(f.graph, second, 0, node, secondPort);
+    });
+    render();
+  }
+
+  void disconnectFirst() {
+    AUD_CHECK(aud_graph_disconnect_events(f.graph, first, 0, node, 5) == AUD_OK);
+  }
+  void connectFirst() {
+    AUD_CHECK(aud_graph_connect_events(f.graph, first, 0, node, 5) == AUD_OK);
+  }
+};
+
+}  // namespace
+
+AUD_TEST(a_removed_connection_closes_its_input) {
+  ConnectedFixture c;
+  c.play(c.first, noteOn(60));
+  c.play(c.first, noteOn(64));
+  c.play(c.second, noteOn(60));
+  AUD_CHECK(c.render().size() == 3);
+  c.f.commit([&] { c.disconnectFirst(); });
+  AUD_CHECK(c.render() == Arrived({{5, off(60)}, {5, off(64)}}));
+  // Nothing comes over it any more, and the other input plays on.
+  c.play(c.first, noteOff(60));
+  c.play(c.second, noteOff(60));
+  AUD_CHECK(c.render() == Arrived({{2, off(60)}}));
+  // A program without a removal closes nothing.
+  c.f.commit([&] { c.connectFirst(); });
+  c.play(c.first, noteOn(67));
+  AUD_CHECK(c.render() == Arrived({{5, on(67)}}));
+  c.f.commit([] {});
+  AUD_CHECK(c.render().empty());
+}
+
+AUD_TEST(a_removed_connection_of_the_graph_closes_its_input) {
+  InputsFixture i;
+  const auto edit = [&](bool connect) {
+    i.f.commit([&] {
+      const auto call =
+          connect ? aud_graph_connect_events : aud_graph_disconnect_events;
+      AUD_CHECK(call(i.f.graph, AUD_GRAPH_NODE, 0, i.node, 4) == AUD_OK);
+    });
+  };
+  edit(true);
+  i.render();
+  const AudEvent played = noteOn(60);
+  aud_graph_send_event(i.f.graph, AUD_GRAPH_NODE, &played, nullptr, 0);
+  AUD_CHECK(i.render() == Arrived({{4, on(60)}}));
+  edit(false);
+  AUD_CHECK(i.render() == Arrived({{4, off(60)}}));
+}
+
+AUD_TEST(connections_to_one_input_close_together) {
+  ConnectedFixture c(5);
+  c.play(c.first, noteOn(60));
+  c.play(c.second, noteOn(64));
+  c.render();
+  c.f.commit([&] { c.disconnectFirst(); });
+  // The tracker cannot tell them apart. The second begins again with its next
+  // note on.
+  AUD_CHECK(c.render() == Arrived({{5, off(60)}, {5, off(64)}}));
+  c.play(c.second, noteOn(65));
+  AUD_CHECK(c.render() == Arrived({{5, on(65)}}));
+}
+
+AUD_TEST(a_connection_that_stays_or_goes_with_its_node_closes_nothing) {
+  ConnectedFixture c;
+  c.play(c.first, noteOn(60));
+  c.render();
+  // Removed and connected again in one transaction.
+  c.f.commit([&] {
+    c.disconnectFirst();
+    c.connectFirst();
+  });
+  AUD_CHECK(c.render().empty());
+  // Rolled back.
+  aud_graph_begin(c.f.graph);
+  c.disconnectFirst();
+  aud_graph_rollback(c.f.graph);
+  AUD_CHECK(c.render().empty());
+  // Refused for a cycle, which leaves the transaction open.
+  const int32_t third = c.f.node("aud.test.emitter");
+  aud_graph_begin(c.f.graph);
+  c.disconnectFirst();
+  aud_graph_connect_events(c.f.graph, third, 0, c.second, 0);
+  aud_graph_connect_events(c.f.graph, c.second, 0, third, 0);
+  AUD_CHECK(aud_graph_commit(c.f.graph) == AUD_ERROR_CYCLE);
+  aud_graph_rollback(c.f.graph);
+  c.f.commit([] {});
+  AUD_CHECK(c.render().empty());
+  // The node in front goes: it hands on the note off it gets, once.
+  c.f.commit([&] { aud_graph_remove_node(c.f.graph, c.first); });
+  AUD_CHECK(c.render() == Arrived({{5, off(60)}}));
+  for (int i = 0; i < 6; ++i) AUD_CHECK(c.render().empty());
+}
+
+AUD_TEST(a_removal_outlives_a_program_that_never_ran) {
+  ConnectedFixture c;
+  c.play(c.first, noteOn(60));
+  c.render();
+  // The second commit replaces the first one before a block adopted it.
+  c.f.commit([&] { c.disconnectFirst(); });
+  c.f.commit([] {});
+  AUD_CHECK(c.render() == Arrived({{5, off(60)}}));
+  c.f.commit([&] { c.connectFirst(); });
+  c.play(c.first, noteOn(60));
+  c.render();
+  // The realtime thread never missed a connection that came back in time.
+  c.f.commit([&] { c.disconnectFirst(); });
+  c.f.commit([&] { c.connectFirst(); });
+  AUD_CHECK(c.render().empty());
+}
+
+AUD_TEST(a_removal_closes_its_input_once) {
+  ConnectedFixture c(5);
+  c.play(c.first, noteOn(60));
+  c.render();
+  c.f.commit([&] { c.disconnectFirst(); });
+  // This transaction begins before the removal runs, so its program names the
+  // input once more. What began there since goes on.
+  aud_graph_begin(c.f.graph);
+  AUD_CHECK(c.render() == Arrived({{5, off(60)}}));
+  c.play(c.second, noteOn(62));
+  c.render();
+  AUD_CHECK(aud_graph_commit(c.f.graph) > 0);
+  AUD_CHECK(c.render().empty());
+}
+
+namespace {
+
+// An emitter in front of a node a state call can park; `sounding` is what the
+// node holds.
+struct ParkedFixture {
+  Fixture f;
+  int32_t emitter;
+  int32_t node;
+
+  ParkedFixture()
+      : emitter(f.node("aud.test.emitter")), node(f.node("aud.test.preset")) {
+    f.commit([&] {
+      f.connect(node, AUD_GRAPH_NODE);
+      aud_graph_connect_events(f.graph, emitter, 0, node, 0);
+    });
+    aud_graph_start(f.graph);
+    f.render(64);
+  }
+
+  // Sends events to a node and renders the block while the state call runs:
+  // what reaches the parked node waits for its next block.
+  void sendWhileParked(int32_t to, const std::vector<AudEvent>& events) {
+    g_duringStateCall = [&] {
+      for (const AudEvent& event : events) {
+        AUD_CHECK(aud_graph_send_event(f.graph, to, &event, nullptr, 0) == AUD_OK);
+      }
+      f.render(64);
+    };
+    float state = 0;
+    size_t size = 0;
+    AUD_CHECK(aud_graph_node_save_state(f.graph, node, &state, sizeof(state),
+                                        &size) == AUD_OK);
+    g_duringStateCall = nullptr;
+  }
+
+  uint32_t held() const { return g_lastPreset->held(); }
+};
+
+}  // namespace
+
+AUD_TEST(a_removed_connection_closes_what_a_parked_node_waits_for) {
+  ParkedFixture p;
+  p.sendWhileParked(p.emitter, {noteOn(60)});
+  p.f.render(64);
+  AUD_CHECK(p.held() == 1);
+  p.sendWhileParked(p.emitter, {noteOff(60), noteOn(62), noteOn(64), noteOff(64)});
+  const uint32_t before = g_lastPreset->events;
+  p.f.commit([&] {
+    aud_graph_disconnect_events(p.f.graph, p.emitter, 0, p.node, 0);
+  });
+  p.f.render(64);
+  AUD_CHECK(p.held() == 0);
+  // The four that waited and one note off for 62.
+  AUD_CHECK(g_lastPreset->events == before + 5);
 }

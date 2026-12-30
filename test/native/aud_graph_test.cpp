@@ -630,9 +630,11 @@ AUD_TEST(routes_emitted_events_to_nodes_and_to_the_control_thread) {
     AUD_CHECK(aud_graph_disconnect_events(f.graph, emitter, 0, recorder, 0) == AUD_ERROR_NOT_FOUND);
   });
   f.render(256);
+  // The engine ends the note that came over the connection.
+  AUD_CHECK(g_records.size() == 3 && g_records[2].word0 == noteOff(62).words[0]);
   aud_graph_send_event(f.graph, AUD_GRAPH_NODE, &on, nullptr, 0);
   f.render(256);
-  AUD_CHECK(g_records.size() == 2);
+  AUD_CHECK(g_records.size() == 3);
 }
 
 AUD_TEST(filters_the_time_of_the_stream) {

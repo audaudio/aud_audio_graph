@@ -243,7 +243,11 @@ external int aud_graph_disconnect(
   int to_bus,
 );
 
-/// [control] Removes an event connection.
+/// [control] Removes an event connection. The notes that sound at the event
+/// input it led to end with the block that takes the commit, with one note off
+/// each, for their own could arrive no more: all of them, also those of another
+/// connection to that input. A connection that goes with the node in front of it
+/// closes nothing: that node hands on the note offs it gets.
 @ffi.Native<
   ffi.Int32 Function(
     ffi.Pointer<AudGraph>,

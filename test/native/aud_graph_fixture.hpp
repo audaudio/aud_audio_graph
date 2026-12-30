@@ -392,6 +392,10 @@ inline Preset* presetOf(void* instance) { return static_cast<Preset*>(instance);
 // The instance created last, for the tests that look inside.
 inline Preset* g_lastPreset = nullptr;
 
+// What a test does while a state call has parked the node, e.g. render a
+// block, on the thread of the call.
+inline std::function<void()> g_duringStateCall;
+
 inline void* presetCreate(const AudNodeDescriptor*, const AudHostApi*) {
   g_lastPreset = new Preset();
   return g_lastPreset;
@@ -447,6 +451,7 @@ inline int32_t presetSetString(void* instance, uint32_t key, const char* value) 
   return AUD_ERROR_INVALID_ARGUMENT;
 }
 inline void presetHold(Preset* p) {
+  if (g_duringStateCall) g_duringStateCall();
   if (p->inProcess.load(std::memory_order_seq_cst)) p->overlaps += 1;
   if (p->stateCallNs == 0) return;
   const auto until = std::chrono::steady_clock::now() +
@@ -690,6 +695,7 @@ struct Fixture {
     g_fixedFrames.reserve(kRecordCapacity);
     g_params.clear();
     g_params.reserve(kRecordCapacity);
+    g_duringStateCall = nullptr;
   }
 
   ~Fixture() { aud_graph_destroy(graph); }
