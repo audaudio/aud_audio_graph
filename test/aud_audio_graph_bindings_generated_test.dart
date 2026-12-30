@@ -55,6 +55,7 @@ void main() {
           lessThan(0),
         );
         expect(bindings.aud_graph_cancel(nullptr, 0, 0), lessThan(0));
+        expect(bindings.aud_graph_close_notes(nullptr, 1, 0), lessThan(0));
         expect(
           bindings.aud_graph_set_string(nullptr, 1, 0, nullptr),
           lessThan(0),

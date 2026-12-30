@@ -101,7 +101,8 @@ types of the graph with their parameters.
 - The limits of a graph: at most 64 event sources
   (`AUD_GRAPH_MAX_EVENT_SOURCES`); messages to nodes of at most 16
   arguments and 1000 bytes; a scheduler lookahead of 10 s; a tail of at
-  most 10 s for removed nodes; note trackers of 256 notes per node; an
+  most 10 s for removed nodes; note trackers of 256 notes per node, all
+  its event inputs together; an
   arena of 3 × `max_events_per_block` + 768 entries for the events the
   nodes emit in a block - beyond it they are dropped and counted.
 - Offline renders are not recorded in the render load.
@@ -135,9 +136,11 @@ The engine behind `src/aud_audio_graph.h`, built on the contracts of
   or beat time, pre-delivery by the path latency, cancellation by id or
   node, late events played at the block start or dropped, the events of
   one offset in the order they came - note offs first, note ons last -,
-  those of one render request too (ticket 37), running notes closed on
-  retirement, stop and reset, lossy taps, a notification thread that
-  wakes the control thread.
+  those of one render request too (ticket 37), running notes tracked per
+  event input and closed on retirement, stop and reset, when an event
+  connection to their input is removed and when the control thread closes
+  an input (`aud_graph_close_notes`), lossy taps, a notification thread
+  that wakes the control thread.
 - The lifecycle (lifecycle-001): created, prepared, running, suspended,
   stopped, disposed; a re-prepare for a new sample rate or block size.
 - Time (time-001): the stream's host times feed the filter of the core,
@@ -149,7 +152,8 @@ The engine behind `src/aud_audio_graph.h`, built on the contracts of
   and events - a request without the input buses reads silence there -, and the offline renderer over a virtual timeline.
 - The reference nodes `aud.graph.oscillator`, `aud.graph.mixer`,
   `aud.graph.filter`, `aud.graph.channel_split`, `aud.graph.feedback`,
-  `aud.graph.tap`, `aud.graph.pan` and `aud.graph.note_map`; `aud.core.gain` of the core is
+  `aud.graph.tap`, `aud.graph.pan`, `aud.graph.note_map` and
+  `aud.graph.note_merge`; `aud.core.gain` of the core is
   registered by the Dart side. `aud.graph.channel_split` hands every channel voice message of its
   event input to the event output of its MIDI channel, `ch1` to `ch16`,
   and every other event to `ch1` - e.g. to play an instrument of its own
@@ -207,6 +211,35 @@ map ends with the last of them, as does a pedal. All notes off ends the notes of
 its channel where they left, and goes no further while another channel plays
 there. Notes shifted beyond the keys 0 to 127 are
 dropped; events of no channel pass unchanged.
+
+### The note merge
+
+`aud.graph.note_merge` (`AudNoteMerge` in Dart) lets several sources play one
+target. Each plays an event input of its own, `in1` to `in64`, and every tone -
+a group, a channel and a key, the same in MIDI 1.0 and 2.0 - sounds once:
+
+- A tone begins with the first note on and ends with the last note off. A
+  source holds it once, however often it strikes it, and ends none it does not
+  hold while another source does.
+- A note on of a tone that sounds strikes it again, with a note off in front of
+  it at the same sample. On the channels the mask `retrigger` leaves out it is
+  dropped.
+- All sound off, all notes off and the modes that imply it end the notes of
+  their channel for every source, and pass. So does everything else: a pedal
+  one source lifts is up for all.
+- An event counts at the sample it sounds at, not when it was sent; one that
+  was cancelled while it waited never counts. When one source ends a tone at
+  the sample at which another begins it, the engine puts the note off first if
+  both were sent; of what nodes in front emit, the node that runs first comes
+  first.
+- A source that goes ends what it held and nothing else: a released event
+  source, a removed node in front, a removed connection, an input closed with
+  `aud_graph_close_notes`.
+- All inputs together hold 256 notes. A second merge in front of an input has
+  256 of its own.
+- When the engine ends the notes of the target alone - it resets when the
+  transport stops, or was put behind the node while notes are held -, the node
+  goes on holding them until their note offs.
 
 ### The resources of the process (ticket 25)
 
@@ -279,8 +312,9 @@ scheduler and before the host's events.
   the push; a note off that does not fit raises release.
 - `aud_event_source_release`, from any thread: before the next drain the
   queue empties - note offs and controllers at the block start, note ons
-  dropped and counted -, then the target's notes close and CC64 = 0 and
-  CC66 = 0 lift the pedals the source delivered. A removed target gets the
+  dropped and counted -, then the notes of the event input it plays close and
+  CC64 = 0 and CC66 = 0 lift the pedals the source delivered; the notes of the
+  target's other inputs go on. A removed target gets the
   pedal offs with its note offs; the routes of a retiring node to living
   nodes stay until it is done, so the note offs a pass-through node
   forwards arrive downstream.
@@ -488,6 +522,7 @@ await graph.adopted(revision);                           // the realtime thread 
 graph.fadeOutput(audible: false);                        // over fadeFrames; the graph renders on
 print(graph.outputAudible);                              // what was asked for last
 graph.sendEvent(osc, noteOn, at: AudTimestamp.beat(4));  // scheduled, pre-delivered by its lead
+graph.closeNotes(osc);                                   // ends what sounds at an event input
 graph.transport(const AudTransportRequest.start());
 graph.notifications.listen((n) => ...);                  // revisions, diagnostics, events, loads
 graph.readTap(tap, frames: 512);                         // the recent signal of a tap node

@@ -156,6 +156,45 @@ inline const AudNodeDescriptor kRecorderDescriptor = {
     &kRecorderVTable,
 };
 
+// aud.test.inputs: a recorder with eight event inputs; `port` of a record is
+// the input an event came in on.
+inline const AudEventPortDescriptor kEightEventIns[] = {
+    {sizeof(AudEventPortDescriptor), "in1", "Input 1", AUD_EVENT_PORT_MIDI, 0},
+    {sizeof(AudEventPortDescriptor), "in2", "Input 2", AUD_EVENT_PORT_MIDI, 0},
+    {sizeof(AudEventPortDescriptor), "in3", "Input 3", AUD_EVENT_PORT_MIDI, 0},
+    {sizeof(AudEventPortDescriptor), "in4", "Input 4", AUD_EVENT_PORT_MIDI, 0},
+    {sizeof(AudEventPortDescriptor), "in5", "Input 5", AUD_EVENT_PORT_MIDI, 0},
+    {sizeof(AudEventPortDescriptor), "in6", "Input 6", AUD_EVENT_PORT_MIDI, 0},
+    {sizeof(AudEventPortDescriptor), "in7", "Input 7", AUD_EVENT_PORT_MIDI, 0},
+    {sizeof(AudEventPortDescriptor), "in8", "Input 8", AUD_EVENT_PORT_MIDI, 0},
+};
+
+inline const AudNodeDescriptor kInputsDescriptor = {
+    sizeof(AudNodeDescriptor),
+    AUD_ABI_VERSION_MAJOR,
+    AUD_ABI_VERSION_MINOR,
+    1,
+    "aud.test.inputs",
+    "Inputs",
+    "Test",
+    AUD_NODE_CAP_VARIABLE_BLOCK | AUD_NODE_CAP_EVENTS |
+        AUD_NODE_CAP_RESET_ON_STOP | AUD_NODE_CAP_RESET_ON_SEEK,
+    0,
+    0,
+    0,
+    nullptr,
+    nullptr,
+    8,
+    0,
+    kEightEventIns,
+    nullptr,
+    0,
+    0,
+    nullptr,
+    nullptr,
+    &kRecorderVTable,
+};
+
 // aud.test.delay: delays its mono input by 100 frames and reports the
 // latency and a tail of the same length, or the tail a test sets.
 inline constexpr uint32_t kTestLatency = 100;
@@ -353,6 +392,10 @@ inline Preset* presetOf(void* instance) { return static_cast<Preset*>(instance);
 // The instance created last, for the tests that look inside.
 inline Preset* g_lastPreset = nullptr;
 
+// What a test does while a state call has parked the node, e.g. render a
+// block, on the thread of the call.
+inline std::function<void()> g_duringStateCall;
+
 inline void* presetCreate(const AudNodeDescriptor*, const AudHostApi*) {
   g_lastPreset = new Preset();
   return g_lastPreset;
@@ -408,6 +451,7 @@ inline int32_t presetSetString(void* instance, uint32_t key, const char* value) 
   return AUD_ERROR_INVALID_ARGUMENT;
 }
 inline void presetHold(Preset* p) {
+  if (g_duringStateCall) g_duringStateCall();
   if (p->inProcess.load(std::memory_order_seq_cst)) p->overlaps += 1;
   if (p->stateCallNs == 0) return;
   const auto until = std::chrono::steady_clock::now() +
@@ -634,6 +678,7 @@ struct Fixture {
     outBus = {sizeof(AudAudioBus), outputs, outPointers.data()};
     const AudHostApi* host = aud_graph_host_api(graph);
     host->register_node_type(host->host, &kRecorderDescriptor);
+    host->register_node_type(host->host, &kInputsDescriptor);
     host->register_node_type(host->host, &kDelayDescriptor);
     host->register_node_type(host->host, &kFixedDescriptor);
     host->register_node_type(host->host, &kEmitterDescriptor);
@@ -650,6 +695,7 @@ struct Fixture {
     g_fixedFrames.reserve(kRecordCapacity);
     g_params.clear();
     g_params.reserve(kRecordCapacity);
+    g_duringStateCall = nullptr;
   }
 
   ~Fixture() { aud_graph_destroy(graph); }

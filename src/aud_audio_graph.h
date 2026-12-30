@@ -51,6 +51,7 @@ typedef struct AudGraph AudGraph;
 #define AUD_GRAPH_CHANNEL_SPLIT_TYPE_ID "aud.graph.channel_split"
 #define AUD_GRAPH_PAN_TYPE_ID "aud.graph.pan"
 #define AUD_GRAPH_NOTE_MAP_TYPE_ID "aud.graph.note_map"
+#define AUD_GRAPH_NOTE_MERGE_TYPE_ID "aud.graph.note_merge"
 
 // The handle of the graph itself.
 #define AUD_GRAPH_NODE 0
@@ -131,6 +132,13 @@ enum {
   AUD_NOTE_MAP_PARAM_SHIFT = 3,        // -48 to 48
   AUD_NOTE_MAP_PARAM_CHANNEL_OUT = 4,  // 0 to 16
   AUD_NOTE_MAP_NUM_PARAMS = 5,
+  // The note merge: an event input per source, one output. A tone begins with
+  // the first note on and ends with the last note off of its inputs.
+  AUD_NOTE_MERGE_NUM_INPUTS = 64,
+  // A mask of the channels on which a note on of a tone that sounds strikes
+  // it again, bit n for MIDI channel n + 1; on the others it is dropped.
+  AUD_NOTE_MERGE_PARAM_RETRIGGER = 0,  // 0 to 65535, 65535 by default
+  AUD_NOTE_MERGE_NUM_PARAMS = 1,
 };
 
 // How a graph is created. Zero means the default.
@@ -477,7 +485,11 @@ AUD_EXPORT int32_t aud_graph_connect_events(AudGraph* graph, int32_t from,
                                             uint32_t from_port, int32_t to,
                                             uint32_t to_port);
 
-// [control] Removes an event connection.
+// [control] Removes an event connection. The notes that sound at the event
+// input it led to end with the block that takes the commit, with one note off
+// each, for their own could arrive no more: all of them, also those of another
+// connection to that input. A connection that goes with the node in front of it
+// closes nothing: that node hands on the note offs it gets.
 AUD_EXPORT int32_t aud_graph_disconnect_events(AudGraph* graph, int32_t from,
                                                uint32_t from_port, int32_t to,
                                                uint32_t to_port);
@@ -526,6 +538,17 @@ AUD_EXPORT int32_t aud_graph_send_event(AudGraph* graph, int32_t node,
 // of `node` when `id` is 0, or every waiting event when both are 0.
 AUD_EXPORT int32_t aud_graph_cancel(AudGraph* graph, int32_t node,
                                     uint32_t id);
+
+// [control, one producer] Ends the running notes the engine delivered to event
+// input `port` of `node`, with one note off each in the block that takes the
+// call; the notes of the other inputs go on. It has its place among the
+// events: a note on sent before it for the next block ends too, one sent after
+// it goes on. What waits for its time stays; aud_graph_cancel takes that back.
+// AUD_ERROR_INVALID_ARGUMENT for the graph itself and an input the node does
+// not have, AUD_ERROR_STATE for a node that has not been committed,
+// AUD_ERROR_RETIRED for a removed node, AUD_ERROR_QUEUE_FULL.
+AUD_EXPORT int32_t aud_graph_close_notes(AudGraph* graph, int32_t node,
+                                         uint32_t port);
 
 // [control] Applies a string setting on the calling thread; returns AUD_OK,
 // an error code, or the id (> 0) of a load the node started on a worker
@@ -683,10 +706,11 @@ AUD_EXPORT uint32_t aud_event_source_capacity(const AudEventSource* source);
 
 // [any thread] Raises release: before the next drain the queue empties
 // (note offs and controllers at offset 0, note ons dropped and counted)
-// and the target's notes close (note offs, then CC64 = 0 and CC66 = 0 on
-// every group and channel the source delivered a sustain or soft pedal
-// on). A queue that does not fit into one block's event table empties
-// over the blocks it takes; the notes close once it is empty. Idempotent.
+// and the notes of the source's event input close (note offs, then CC64 = 0
+// and CC66 = 0 on every group and channel the source delivered a sustain or
+// soft pedal on); the notes of the target's other inputs go on. A queue that
+// does not fit into one block's event table empties over the blocks it takes;
+// the notes close once it is empty. Idempotent.
 AUD_EXPORT void aud_event_source_release(AudEventSource* source);
 
 // [any thread] Copies the counters.

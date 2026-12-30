@@ -82,6 +82,7 @@ class Compiler {
     assignPool();
     buildBuses();
     buildRoutes();
+    listClosedInputs();
     finish();
     return program_.release();
   }
@@ -239,6 +240,39 @@ class Compiler {
       if (from == nodeIndex_.end() || to == nodeIndex_.end()) continue;
       link(readerVertex_[from->second], writerVertex_[to->second]);
     }
+    linkRetiringEmitters();
+  }
+
+  // The event routes a retiring emitter keeps order it before their targets
+  // too: the note offs it hands on would be lost at a node that ran already. A
+  // route that would close a cycle with what was connected since does not: a
+  // node that goes refuses the others no connection.
+  void linkRetiringEmitters() {
+    for (const EventEdgeId& id : graph_->zombieEventEdges) {
+      const auto from = nodeIndex_.find(id.from);
+      const auto to = nodeIndex_.find(id.to);
+      if (from == nodeIndex_.end() || to == nodeIndex_.end()) continue;
+      if (!instanceAt(from->second)->retired) continue;
+      const uint32_t emitter = readerVertex_[from->second];
+      const uint32_t target = writerVertex_[to->second];
+      if (!reaches(target, emitter)) link(emitter, target);
+    }
+  }
+
+  // Whether a path leads from one vertex to another.
+  bool reaches(uint32_t from, uint32_t to) const {
+    std::vector<bool> seen(vertices_.size(), false);
+    std::vector<uint32_t> open = {from};
+    while (!open.empty()) {
+      const uint32_t v = open.back();
+      open.pop_back();
+      if (v == to) return true;
+      if (seen[v]) continue;
+      seen[v] = true;
+      const auto& next = vertices_[v].successors;
+      open.insert(open.end(), next.begin(), next.end());
+    }
+    return false;
   }
 
   Vertex vertex(uint32_t node, bool writer) const {
@@ -695,6 +729,24 @@ class Compiler {
 
   // ..........................................................................
   // The adoption lists and the references
+
+  // The inputs of living nodes whose event connection is gone. One that came
+  // back before the realtime thread missed it closes nothing.
+  void listClosedInputs() {
+    for (const RemovedEventEdge& removed : graph_->removedEventEdges) {
+      const auto to = nodeIndex_.find(removed.id.to);
+      if (to == nodeIndex_.end() || instanceAt(to->second)->retired) continue;
+      const auto& events = topology_.events;
+      if (std::find(events.begin(), events.end(), removed.id) != events.end()) {
+        continue;
+      }
+      ClosedInput closed;
+      closed.instance = instanceAt(to->second);
+      closed.port = removed.id.toPort;
+      closed.revision = removed.revision;
+      program_->closedInputs.push_back(closed);
+    }
+  }
 
   void finish() {
     program_->first = !graph_->hasProgram;

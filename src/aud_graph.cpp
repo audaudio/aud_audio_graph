@@ -507,6 +507,14 @@ void collect(AudGraph* graph) {
                                         instanceOf(graph, id.to) == nullptr);
                               }),
                routes.end());
+  // A removed event connection is done once a program without it runs.
+  const uint32_t adopted = graph->adoptedRevision.load(std::memory_order_acquire);
+  auto& removed = graph->removedEventEdges;
+  removed.erase(std::remove_if(removed.begin(), removed.end(),
+                               [adopted](const RemovedEventEdge& edge) {
+                                 return edge.revision <= adopted;
+                               }),
+                removed.end());
 }
 
 // Publishes a compiled program; the realtime thread adopts it at the next
@@ -563,6 +571,23 @@ void waitForRender(AudGraph* graph) {
 
 bool isLive(const NodeInstance* instance) {
   return instance != nullptr && !instance->retired;
+}
+
+bool contains(const std::vector<EventEdgeId>& edges, const EventEdgeId& id) {
+  return std::find(edges.begin(), edges.end(), id) != edges.end();
+}
+
+// Keeps the event connections to nodes the open transaction removed itself
+// for the program it becomes. One that went with its node is none of them:
+// that node hands on the note offs it gets.
+void noteRemovedEventEdges(AudGraph* graph) {
+  for (const EventEdgeId& id : graph->topology.events) {
+    if (id.to == AUD_GRAPH_NODE || contains(graph->working.events, id) ||
+        contains(graph->workingDroppedEvents, id)) {
+      continue;
+    }
+    graph->removedEventEdges.push_back({id, graph->nextRevision});
+  }
 }
 
 // Runs an [offline] call of the ABI on an instance (ticket 20): while the
@@ -1579,11 +1604,14 @@ AUD_EXPORT int32_t aud_graph_commit(AudGraph* graph) {
   const size_t zombiesBefore = graph->zombieEventEdges.size();
   graph->zombieEventEdges.insert(graph->zombieEventEdges.end(), zombies.begin(),
                                  zombies.end());
+  const size_t removedBefore = graph->removedEventEdges.size();
+  noteRemovedEventEdges(graph);
   int32_t error = AUD_OK;
   Program* program = compileProgram(graph, graph->working, &error);
   if (program == nullptr) {
     for (NodeInstance* instance : retiring) instance->retired = false;
     graph->zombieEventEdges.resize(zombiesBefore);
+    graph->removedEventEdges.resize(removedBefore);
     return error;
   }
   graph->topology = graph->working;
@@ -1804,6 +1832,25 @@ AUD_EXPORT int32_t aud_graph_cancel(AudGraph* graph, int32_t node,
   command.kind = CommandKind::cancel;
   command.instance = instance;
   command.id = id;
+  return enqueueCommand(graph, command);
+}
+
+AUD_EXPORT int32_t aud_graph_close_notes(AudGraph* graph, int32_t node,
+                                         uint32_t port) {
+  if (graph == nullptr || node == AUD_GRAPH_NODE) {
+    return AUD_ERROR_INVALID_ARGUMENT;
+  }
+  NodeInstance* instance = instanceOf(graph, node);
+  if (instance == nullptr) return AUD_ERROR_NOT_FOUND;
+  if (instance->retired) return AUD_ERROR_RETIRED;
+  if (!instance->committed) return AUD_ERROR_STATE;
+  if (port >= instance->descriptor->num_event_inputs) {
+    return AUD_ERROR_INVALID_ARGUMENT;
+  }
+  Command command;
+  command.kind = CommandKind::closeNotes;
+  command.instance = instance;
+  command.event.port = port;
   return enqueueCommand(graph, command);
 }
 

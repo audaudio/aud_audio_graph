@@ -71,10 +71,11 @@ external int aud_event_source_push(
 
 /// [any thread] Raises release: before the next drain the queue empties
 /// (note offs and controllers at offset 0, note ons dropped and counted)
-/// and the target's notes close (note offs, then CC64 = 0 and CC66 = 0 on
-/// every group and channel the source delivered a sustain or soft pedal
-/// on). A queue that does not fit into one block's event table empties
-/// over the blocks it takes; the notes close once it is empty. Idempotent.
+/// and the notes of the source's event input close (note offs, then CC64 = 0
+/// and CC66 = 0 on every group and channel the source delivered a sustain or
+/// soft pedal on); the notes of the target's other inputs go on. A queue that
+/// does not fit into one block's event table empties over the blocks it takes;
+/// the notes close once it is empty. Idempotent.
 @ffi.Native<ffi.Void Function(ffi.Pointer<AudEventSource>)>()
 external void aud_event_source_release(ffi.Pointer<AudEventSource> source);
 
@@ -115,6 +116,21 @@ external int aud_graph_cancel(ffi.Pointer<AudGraph> graph, int node, int id);
 /// that ended or is unknown.
 @ffi.Native<ffi.Int32 Function(ffi.Pointer<AudGraph>, ffi.Int32)>()
 external int aud_graph_cancel_load(ffi.Pointer<AudGraph> graph, int id);
+
+/// [control, one producer] Ends the running notes the engine delivered to event
+/// input `port` of `node`, with one note off each in the block that takes the
+/// call; the notes of the other inputs go on. It has its place among the
+/// events: a note on sent before it for the next block ends too, one sent after
+/// it goes on. What waits for its time stays; aud_graph_cancel takes that back.
+/// AUD_ERROR_INVALID_ARGUMENT for the graph itself and an input the node does
+/// not have, AUD_ERROR_STATE for a node that has not been committed,
+/// AUD_ERROR_RETIRED for a removed node, AUD_ERROR_QUEUE_FULL.
+@ffi.Native<ffi.Int32 Function(ffi.Pointer<AudGraph>, ffi.Int32, ffi.Uint32)>()
+external int aud_graph_close_notes(
+  ffi.Pointer<AudGraph> graph,
+  int node,
+  int port,
+);
 
 /// [control] Compiles the topology and publishes the program; returns the
 /// revision (> 0) or an error code, e.g. AUD_ERROR_CYCLE. On an error the
@@ -242,7 +258,11 @@ external int aud_graph_disconnect(
   int to_bus,
 );
 
-/// [control] Removes an event connection.
+/// [control] Removes an event connection. The notes that sound at the event
+/// input it led to end with the block that takes the commit, with one note off
+/// each, for their own could arrive no more: all of them, also those of another
+/// connection to that input. A connection that goes with the node in front of it
+/// closes nothing: that node hands on the note offs it gets.
 @ffi.Native<
   ffi.Int32 Function(
     ffi.Pointer<AudGraph>,
@@ -1267,6 +1287,8 @@ const int AUD_GRAPH_NODE = 0;
 
 const String AUD_GRAPH_NOTE_MAP_TYPE_ID = 'aud.graph.note_map';
 
+const String AUD_GRAPH_NOTE_MERGE_TYPE_ID = 'aud.graph.note_merge';
+
 const String AUD_GRAPH_OSCILLATOR_TYPE_ID = 'aud.graph.oscillator';
 
 const String AUD_GRAPH_PAN_TYPE_ID = 'aud.graph.pan';
@@ -1316,6 +1338,12 @@ const int AUD_NOTE_MAP_PARAM_HIGH_KEY = 2;
 const int AUD_NOTE_MAP_PARAM_LOW_KEY = 1;
 
 const int AUD_NOTE_MAP_PARAM_SHIFT = 3;
+
+const int AUD_NOTE_MERGE_NUM_INPUTS = 64;
+
+const int AUD_NOTE_MERGE_NUM_PARAMS = 1;
+
+const int AUD_NOTE_MERGE_PARAM_RETRIGGER = 0;
 
 const int AUD_NOTIFY_DIAGNOSTIC = 4;
 

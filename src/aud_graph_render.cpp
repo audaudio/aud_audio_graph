@@ -30,6 +30,8 @@ std::atomic<TestClock> g_testClock{nullptr};
 #endif
 
 constexpr uint32_t kGraphTarget = UINT32_MAX;
+// Every event input of a node, where a call takes one of them.
+constexpr uint32_t kEveryInput = UINT32_MAX;
 
 // ............................................................................
 // The scheduler
@@ -351,13 +353,16 @@ bool trackNote(AudGraph* graph, NodeInstance* instance, const AudEvent& event) {
   return true;
 }
 
+// The event input a tracked note came in on.
+uint32_t inputOf(uint32_t key) { return key & 0xff; }
+
 // The note off that closes a tracked note, at offset 0.
 AudEvent noteOffOf(uint32_t key) {
   const uint32_t type = key >> 28;
   const uint32_t group = (key >> 24) & 0xf;
   const uint32_t channel = (key >> 16) & 0xf;
   const uint32_t note = (key >> 8) & 0x7f;
-  const uint32_t port = key & 0xff;
+  const uint32_t port = inputOf(key);
   uint32_t words[4] = {0, 0, 0, 0};
   uint32_t numWords = 1;
   if (type == AUD_UMP_TYPE_MIDI2_CHANNEL_VOICE) {
@@ -369,25 +374,89 @@ AudEvent noteOffOf(uint32_t key) {
   return aud_event_ump(words, numWords, 0, port);
 }
 
-// Closes the running notes of a node with note offs at the block start.
-// Bounded, it stops at a full table and keeps the notes still open for
-// the next block, as a release of a source needs (ticket 26); otherwise
-// every note goes, a note off that finds no room is dropped and counted.
-// True once every note is closed.
+// Closes the running notes of a node with note offs at the block start:
+// those of one event input, which leaves the notes of the others running, or
+// those of all. Bounded, it stops at a full table and keeps the notes still
+// open for the next block, as a release of a source needs (ticket 26);
+// otherwise every note goes, a note off that finds no room is dropped and
+// counted. True once every one of these notes is closed.
 bool closeNotes(AudGraph* graph, NodeInstance* instance, uint32_t node,
-                bool bounded = false) {
-  for (uint32_t i = 0; i < instance->notes.count; ++i) {
-    if (bounded && !blockHasRoom(graph)) {
-      NoteTracker& notes = instance->notes;
-      std::memmove(notes.notes, notes.notes + i,
-                   sizeof(uint32_t) * (notes.count - i));
-      notes.count -= i;
-      return false;
+                uint32_t input = kEveryInput, bool bounded = false) {
+  NoteTracker& notes = instance->notes;
+  bool closed = true;
+  uint32_t kept = 0;
+  for (uint32_t i = 0; i < notes.count; ++i) {
+    const uint32_t key = notes.notes[i];
+    const bool chosen = input == kEveryInput || inputOf(key) == input;
+    if (chosen && bounded && !blockHasRoom(graph)) closed = false;
+    if (chosen && closed) {
+      // The key is still tracked here, so its note off ranks first (rankOf).
+      addBlockEvent(graph, node, noteOffOf(key), 0, 0);
+    } else {
+      notes.notes[kept++] = key;
     }
-    addBlockEvent(graph, node, noteOffOf(instance->notes.notes[i]), 0, 0);
   }
-  instance->notes.count = 0;
-  return true;
+  notes.count = kept;
+  return closed;
+}
+
+// The last note message of a key among the events a block has at its start.
+struct LastNote {
+  uint32_t key = 0;
+  uint32_t rank = 0;
+  uint64_t sequence = 0;
+  bool isOn = false;
+};
+
+// Finds the last note messages the table brings to one event input of a node
+// at the start of the block, one per key, in the order the sort gives them;
+// `last` takes as many as a tracker does. Returns how many there are.
+uint32_t lastNotesAt(const AudGraph* graph, uint32_t node, uint32_t input,
+                     LastNote* last) {
+  uint32_t count = 0;
+  for (uint32_t i = 0; i < graph->numBlockEvents; ++i) {
+    const BlockEvent& entry = graph->blockEvents[i];
+    const AudEvent& event = entry.event;
+    if (entry.node != node || event.port != input ||
+        event.sample_offset != 0 || event.type != AUD_EVENT_UMP) {
+      continue;
+    }
+    const bool isOn = aud_ump_is_note_on(event.words[0], event.words[1]);
+    if (!isOn && !aud_ump_is_note_off(event.words[0], event.words[1])) continue;
+    const uint32_t key = noteKey(event);
+    uint32_t k = 0;
+    while (k < count && last[k].key != key) ++k;
+    if (k == NoteTracker::kCapacity) continue;
+    // Of two with the same rank and sequence the later one in the table wins.
+    if (k < count && (entry.rank < last[k].rank ||
+                      (entry.rank == last[k].rank &&
+                       entry.sequence < last[k].sequence))) {
+      continue;
+    }
+    last[k] = {key, entry.rank, entry.sequence, isOn};
+    count = std::max(count, k + 1);
+  }
+  return count;
+}
+
+// Closes the notes of one event input at the start of the block, those that
+// run and those the table begins there by now - postponed for a parked node,
+// or sent ahead of the call -, with one note off each. What comes later in the
+// block goes on. For an input the control side closes and one whose connection
+// went.
+void closeInput(AudGraph* graph, NodeInstance* instance, uint32_t input) {
+  const uint32_t node = instance->rtIndex;
+  LastNote last[NoteTracker::kCapacity];
+  const uint32_t count = lastNotesAt(graph, node, input, last);
+  NoteTracker& notes = instance->notes;
+  // A running note the block ends already needs no second note off.
+  for (uint32_t i = 0; i < count; ++i) notes.remove(last[i].key);
+  closeNotes(graph, instance, node, input);
+  // The note off stands right behind the note on it ends.
+  for (uint32_t i = 0; i < count; ++i) {
+    if (!last[i].isOn) continue;
+    addBlockEvent(graph, node, noteOffOf(last[i].key), 0, last[i].sequence);
+  }
 }
 
 // Notes a note on or off that a node which passes its events on handed
@@ -507,6 +576,21 @@ void adoptPending(AudGraph* graph) {
   AudGraphNotification n = makeNotification(graph, AUD_NOTIFY_REVISION);
   n.revision = program->revision;
   notify(graph, n);
+}
+
+// Closes the inputs whose event connection went with a program after the one
+// with the revision `before`, once the events postponed for parked nodes are in
+// the table: over the connection their note offs would arrive no more. The
+// tracker knows the input a note came in on and not its connection, so the
+// notes of every connection to the input end.
+void closeInputsWithoutConnection(AudGraph* graph, uint32_t before) {
+  const Program* program = graph->current;
+  if (program == nullptr || program->revision == before) return;
+  for (const ClosedInput& closed : program->closedInputs) {
+    if (closed.revision > before) {
+      closeInput(graph, closed.instance, closed.port);
+    }
+  }
 }
 
 // ............................................................................
@@ -1173,7 +1257,7 @@ bool flushSource(AudGraph* graph, AudEventSource* source, bool accepts,
     deliverSourcePacket(graph, source, *packet, 0, 0, 0);
     // A note off the flush delivers closes its note here - after its rank
     // was taken, so that it keeps its place before the controllers - and
-    // the closing of the target's notes does not repeat it.
+    // the closing of the input's notes does not repeat it.
     if (aud_ump_is_note_off(packet->words[0], packet->words[1])) {
       target->notes.remove(noteKey(sourceEvent(*packet, source->port, 0)));
     }
@@ -1233,15 +1317,16 @@ void releaseRetiredTarget(AudGraph* graph, AudEventSource* source) {
 }
 
 // Carries out a release: the queue empties - its drops within the block's
-// `budget` -, then the target's notes close and its pedals lift, each as
-// far as the block's table has room - the table takes the release of one
-// source after full budgets, several sources in one block carry the rest
-// over. True once it is complete.
+// `budget` -, then the notes of the input the source plays close and its
+// pedals lift, each as far as the block's table has room - the table takes
+// the release of one source after full budgets, several sources in one block
+// carry the rest over. True once it is complete.
 bool releaseSource(AudGraph* graph, AudEventSource* source, bool accepts,
                    uint32_t* budget) {
   if (!flushSource(graph, source, accepts, budget)) return false;
   if (accepts) {
-    if (!closeNotes(graph, source->target, source->target->rtIndex, true)) {
+    if (!closeNotes(graph, source->target, source->target->rtIndex,
+                    source->port, true)) {
       return false;
     }
     if (!liftPedals(graph, source)) return false;
@@ -1312,7 +1397,7 @@ void drainSources(AudGraph* graph) {
         graph->current != nullptr && acceptsEvents(source->target);
     if (!accepts) releaseRetiredTarget(graph, source);
     if (source->retired.load(std::memory_order_acquire)) {
-      // The last act: the notes of the target close, then the source is
+      // The last act: the notes of its input close, then the source is
       // the control thread's again. A table too full for the flush waits
       // for the next block, as a release does.
       if (!releaseSource(graph, source, accepts, &budget)) continue;
@@ -1403,8 +1488,8 @@ void drainParams(AudGraph* graph) {
 }
 
 // Pops the commands of the block: transport requests apply at once so
-// that the block's segments reflect them; events and cancellations wait
-// in their order until the transport of the block is known.
+// that the block's segments reflect them; events, cancellations and
+// closings wait in their order until the transport of the block is known.
 void drainCommands(AudGraph* graph) {
   uint32_t budget = graph->config.max_events_per_block;
   graph->numPopped = 0;
@@ -1455,7 +1540,8 @@ void deliverDeferred(AudGraph* graph) {
   }
 }
 
-// Places the popped events and applies the cancellations in their order.
+// Places the popped events, applies the cancellations and closes the inputs
+// in their order.
 void deliverPopped(AudGraph* graph) {
   for (uint32_t i = 0; i < graph->numPopped; ++i) {
     const Command& command = graph->popped[i];
@@ -1463,6 +1549,10 @@ void deliverPopped(AudGraph* graph) {
       releaseScheduled(graph,
                        graph->scheduler.cancel(command.instance, command.id,
                                                releaseRemoved, graph));
+    } else if (command.kind == CommandKind::closeNotes) {
+      if (graph->current != nullptr && acceptsEvents(command.instance)) {
+        closeInput(graph, command.instance, command.event.port);
+      }
     } else if (!deliverEvent(graph, command) && command.reserved) {
       releaseScheduled(graph, 1);
     }
@@ -2389,6 +2479,7 @@ int32_t renderBlock(AudGraph* graph,
   resetScratch(graph);
   computeStreamTime(graph, request);
   measurePeriod(graph, start, frames);
+  const uint32_t before = graph->adoptedRevision.load(std::memory_order_relaxed);
   adoptPending(graph);
   resetNodeRanges(graph);
   if (!graph->stateObserved) {
@@ -2399,6 +2490,7 @@ int32_t renderBlock(AudGraph* graph,
   }
   closePendingNotes(graph);
   deliverDeferred(graph);
+  closeInputsWithoutConnection(graph, before);
   drainParams(graph);
   drainCommands(graph);
   captureTransport(graph, request);

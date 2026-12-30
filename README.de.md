@@ -104,7 +104,7 @@ Node-Typen des Graphen mit ihren Parametern.
   (`AUD_GRAPH_MAX_EVENT_SOURCES`); Nachrichten an Nodes mit höchstens 16
   Argumenten und 1000 Bytes; eine Vorausschau des Schedulers von 10 s;
   ein Tail von höchstens 10 s für entfernte Nodes; Note-Tracker mit 256
-  Noten pro Node; ein Bereich von 3 × `max_events_per_block` + 768
+  Noten pro Node, alle seine Event-Eingänge zusammen; ein Bereich von 3 × `max_events_per_block` + 768
   Einträgen für die Events, die die Nodes in einem Block emittieren -
   darüber hinaus werden sie verworfen und gezählt.
 - Offline-Renders zählen in der Render-Last nicht.
@@ -140,9 +140,12 @@ Die Engine hinter `src/aud_audio_graph.h`, gebaut auf den Verträgen von
   der Abbruch nach ID oder Node, späte Events am Blockanfang gespielt oder
   verworfen, die Events eines Offsets in der Reihenfolge, in der sie
   kamen - Note-Offs zuerst, Note-Ons zuletzt -, auch die eines
-  Render-Requests (Ticket 37), klingende Noten beim Ausscheiden, beim
-  Stopp und beim Reset geschlossen, verlustbehaftete Taps, ein
-  Benachrichtigungs-Thread, der den Control-Thread weckt.
+  Render-Requests (Ticket 37), klingende Noten je Event-Eingang verfolgt
+  und geschlossen: beim Ausscheiden, beim Stopp und beim Reset, wenn eine
+  Event-Verbindung zu ihrem Eingang entfernt wird und wenn der
+  Control-Thread einen Eingang schließt (`aud_graph_close_notes`),
+  verlustbehaftete Taps, ein Benachrichtigungs-Thread, der den
+  Control-Thread weckt.
 - Der Lebenszyklus (lifecycle-001): created, prepared, running,
   suspended, stopped, disposed; ein erneutes Prepare für eine neue
   Abtastrate oder Blockgröße.
@@ -155,8 +158,9 @@ Die Engine hinter `src/aud_audio_graph.h`, gebaut auf den Verträgen von
   und Events - eine Anfrage ohne die Eingangsbusse liest dort Stille -, und der Offline-Renderer über einer virtuellen Zeitachse.
 - Die Referenzknoten `aud.graph.oscillator`, `aud.graph.mixer`,
   `aud.graph.filter`, `aud.graph.channel_split`, `aud.graph.feedback`,
-  `aud.graph.tap` und `aud.graph.pan`; `aud.core.gain` des Cores registriert
-  die Dart-Seite.
+  `aud.graph.tap`, `aud.graph.pan`, `aud.graph.note_map` und
+  `aud.graph.note_merge`; `aud.core.gain` des Cores registriert die
+  Dart-Seite.
   `aud.graph.channel_split` gibt jede Channel-Voice-Nachricht seines
   Event-Eingangs an den Event-Ausgang ihres MIDI-Kanals weiter, `ch1` bis
   `ch16`, und jedes andere Event an `ch1` - etwa um pro MIDI-Kanal eines
@@ -218,6 +222,35 @@ Kanäle danach teilen, Taste oder Pedal, endet mit dem letzten. All Notes Off
 beendet die Noten seines Kanals dort, wo sie klingen, und läuft nicht weiter,
 solange dort ein anderer Kanal spielt. Noten jenseits der
 Tasten 0 bis 127 entfallen; Events ohne Kanal laufen unverändert durch.
+
+### Das Zusammenführen von Noten
+
+`aud.graph.note_merge` (`AudNoteMerge` in Dart) lässt mehrere Quellen ein Ziel
+spielen. Jede spielt einen eigenen Event-Eingang, `in1` bis `in64`, und jeder
+Ton - Gruppe, Kanal und Taste, in MIDI 1.0 und 2.0 derselbe - klingt einmal:
+
+- Ein Ton beginnt mit dem ersten Note-on und endet mit dem letzten Note-off.
+  Eine Quelle hält ihn einmal, wie oft sie ihn auch anschlägt, und beendet
+  keinen, den sie nicht hält, solange eine andere ihn hält.
+- Ein Note-on eines klingenden Tons schlägt ihn neu an, mit einem Note-off
+  davor auf demselben Sample. Auf den Kanälen, die in der Maske `retrigger`
+  fehlen, entfällt es.
+- All Sound Off, All Notes Off und die Modi, die es einschließen, beenden die
+  Noten ihres Kanals für alle Quellen und laufen weiter. Auch alles andere
+  läuft durch: Ein Pedal, das eine Quelle hebt, ist für alle oben.
+- Ein Event zählt auf dem Sample, auf dem es klingt, nicht beim Senden; eines,
+  das vorher zurückgenommen wurde, zählt nie. Beendet eine Quelle einen Ton auf
+  dem Sample, auf dem eine andere ihn beginnt, stellt die Engine das Note-off
+  voran, wenn beide gesendet wurden; bei Knoten davor kommt zuerst, was der
+  zuerst laufende Knoten ausgibt.
+- Eine Quelle, die geht, beendet nur, was sie hielt: eine freigegebene
+  Event-Quelle, ein entfernter Knoten davor, eine entfernte Verbindung, ein mit
+  `aud_graph_close_notes` geschlossener Eingang.
+- Alle Eingänge zusammen halten 256 Noten. Ein zweiter solcher Knoten vor einem
+  Eingang hat 256 eigene.
+- Beendet die Engine die Noten des Ziels allein - weil es sich beim Stopp des
+  Transports zurücksetzt oder bei gehaltenen Noten neu dahinter kam -, hält der
+  Knoten sie weiter, bis ihre Note-offs kommen.
 
 ### Die Ressourcen des Prozesses (Ticket 25)
 
@@ -293,9 +326,10 @@ geleert, nach dem Scheduler und vor den Events des Hosts.
   nicht mehr passt, löst Release aus.
 - `aud_event_source_release`, von jedem Thread: vor dem nächsten Leeren
   wird die Queue geräumt - Note-offs und Controller am Blockanfang,
-  Note-ons verworfen und gezählt -, dann schließen die Noten des Ziels,
-  und CC64 = 0 und CC66 = 0 heben die Pedale, die die Quelle geliefert
-  hat. Ein entfernter Ziel-Node bekommt die Pedal-offs mit seinen
+  Note-ons verworfen und gezählt -, dann schließen die Noten des
+  Event-Eingangs, den die Quelle spielt, und CC64 = 0 und CC66 = 0 heben die
+  Pedale, die sie geliefert hat; die Noten der anderen Eingänge des Ziels
+  klingen weiter. Ein entfernter Ziel-Node bekommt die Pedal-offs mit seinen
   Note-offs; die Routen eines abtretenden Nodes zu lebenden Nodes bleiben,
   bis er fertig ist, damit die Note-offs eines Pass-through-Nodes
   stromabwärts ankommen.
@@ -515,6 +549,7 @@ await graph.adopted(revision);                           // the realtime thread 
 graph.fadeOutput(audible: false);                        // over fadeFrames; the graph renders on
 print(graph.outputAudible);                              // what was asked for last
 graph.sendEvent(osc, noteOn, at: AudTimestamp.beat(4));  // scheduled, pre-delivered by its lead
+graph.closeNotes(osc);                                   // ends what sounds at an event input
 graph.transport(const AudTransportRequest.start());
 graph.notifications.listen((n) => ...);                  // revisions, diagnostics, events, loads
 graph.readTap(tap, frames: 512);                         // the recent signal of a tap node

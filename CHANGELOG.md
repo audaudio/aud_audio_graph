@@ -1,5 +1,23 @@
 # Changelog
 
+## 1.6.0 - 2026-12-30
+
+### Added
+
+- Add a node that merges the notes of several sources
+- Add a call that closes the notes of one event input
+- Add AudNoteMerge and document the note merge
+
+### Changed
+
+- Close the notes of an event source at its input alone
+- End the notes of an input whose connection is removed: a note that came over
+an event connection no longer outlives it
+
+### Fixed
+
+- Fix note offs a removed node lost at an older node
+
 ## 1.5.0 - 2026-12-27
 
 ### Added

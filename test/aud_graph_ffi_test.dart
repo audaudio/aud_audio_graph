@@ -66,6 +66,7 @@ void main() {
         'aud.graph.channel_split',
         'aud.graph.pan',
         'aud.graph.note_map',
+        'aud.graph.note_merge',
         'aud.core.gain',
       ]);
       expect(graph.nodeType('aud.graph.filter')?.params.length, 3);
@@ -461,6 +462,64 @@ void main() {
         expect(render(512).sublist(200), everyElement(0));
         expect(() => graph.setParam(osc, 9, 1), throwsArgumentError);
         expect(() => graph.setParam(osc, 'nothing', 1), throwsArgumentError);
+      });
+    });
+
+    group('closeNotes(node, port)', () {
+      Matcher fails(String name) =>
+          throwsA(isA<AudGraphException>().having((e) => e.name, 'name', name));
+
+      test('ends the notes of one event input', () {
+        // What two inputs hold leaves the graph through one node.
+        final merge = graph.createNode(AUD_GRAPH_NOTE_MERGE_TYPE_ID);
+        expect(() => graph.closeNotes(merge), fails('AUD_ERROR_STATE'));
+        graph.transaction((tx) => tx.connectEvents(merge, graph.io));
+        graph.start();
+        final left = <AudUmpEvent>[];
+        final heard = graph.notifications.listen((notification) {
+          if (notification is AudEventNotification) {
+            left.add(notification.event as AudUmpEvent);
+          }
+        });
+        addTearDown(heard.cancel);
+        void play(int note, int port) => graph.sendEvent(
+          merge,
+          AudUmpEvent.fromMessage(
+            MidiNoteOn(channel: 0, note: note, velocity: 100),
+            port: port,
+          ).single,
+        );
+        play(60, 0);
+        play(64, 0);
+        play(64, 1);
+        render(256);
+        graph.pump();
+        left.clear();
+        graph.closeNotes(merge);
+        render(256);
+        graph.pump();
+        expect(left.map((e) => (e.isNoteOff, e.message)), [
+          (true, const MidiNoteOff(channel: 0, note: 60, velocity: 64)),
+        ]);
+        left.clear();
+        graph.closeNotes(merge, port: 1);
+        render(256);
+        graph.pump();
+        expect(left.map((e) => (e.isNoteOff, e.message)), [
+          (true, const MidiNoteOff(channel: 0, note: 64, velocity: 64)),
+        ]);
+      });
+
+      test('refuses the graph, a missing input and a removed node', () {
+        final osc = oscillator();
+        graph.transaction((tx) => tx.connect(osc, graph.io));
+        graph.start();
+        render(256);
+        const invalid = 'AUD_ERROR_INVALID_ARGUMENT';
+        expect(() => graph.closeNotes(graph.io), fails(invalid));
+        expect(() => graph.closeNotes(osc, port: 1), fails(invalid));
+        graph.transaction((tx) => tx.remove(osc));
+        expect(() => graph.closeNotes(osc), fails('AUD_ERROR_RETIRED'));
       });
     });
 
