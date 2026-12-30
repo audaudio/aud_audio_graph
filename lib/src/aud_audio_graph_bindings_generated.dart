@@ -115,20 +115,34 @@ external int aud_graph_begin(ffi.Pointer<AudGraph> graph);
 @ffi.Native<ffi.Int32 Function(ffi.Pointer<AudGraph>, ffi.Int32, ffi.Uint32)>()
 external int aud_graph_cancel(ffi.Pointer<AudGraph> graph, int node, int id);
 
+/// [control, one producer] The same for the ids from `first`, at least 1, to
+/// `last`, of `node` or of every node when it is 0: who keeps a range of ids to
+/// itself takes back all it sent ahead with one call, and nothing of others.
+@ffi.Native<
+  ffi.Int32 Function(ffi.Pointer<AudGraph>, ffi.Int32, ffi.Uint32, ffi.Uint32)
+>()
+external int aud_graph_cancel_ids(
+  ffi.Pointer<AudGraph> graph,
+  int node,
+  int first,
+  int last,
+);
+
 /// [control] Asks a running load to stop; the node ends it with
 /// AUD_ERROR_CANCELLED as soon as it looks. AUD_ERROR_NOT_FOUND for a load
 /// that ended or is unknown.
 @ffi.Native<ffi.Int32 Function(ffi.Pointer<AudGraph>, ffi.Int32)>()
 external int aud_graph_cancel_load(ffi.Pointer<AudGraph> graph, int id);
 
-/// [control, one producer] Ends the running notes the engine delivered to event
-/// input `port` of `node`, with one note off each in the block that takes the
-/// call; the notes of the other inputs go on. It has its place among the
-/// events: a note on sent before it for the next block ends too, one sent after
-/// it goes on. What waits for its time stays; aud_graph_cancel takes that back.
-/// AUD_ERROR_INVALID_ARGUMENT for the graph itself and an input the node does
-/// not have, AUD_ERROR_STATE for a node that has not been committed,
-/// AUD_ERROR_RETIRED for a removed node, AUD_ERROR_QUEUE_FULL.
+/// [control, one producer] Ends what sounds at event input `port` of `node`:
+/// the running notes the engine delivered there, whoever played them, get one
+/// note off each at the start of the block that takes the call. It keeps its
+/// place among the events: a note on sent before it for the next block ends as
+/// well, one sent after it sounds. An event that waits for its time stays;
+/// aud_graph_cancel takes it back. AUD_ERROR_INVALID_ARGUMENT for the graph
+/// itself and for an input the node does not have, AUD_ERROR_NOT_FOUND for an
+/// unknown node, AUD_ERROR_STATE, AUD_ERROR_RETIRED and AUD_ERROR_QUEUE_FULL as
+/// for an event.
 @ffi.Native<ffi.Int32 Function(ffi.Pointer<AudGraph>, ffi.Int32, ffi.Uint32)>()
 external int aud_graph_close_notes(
   ffi.Pointer<AudGraph> graph,
@@ -262,11 +276,7 @@ external int aud_graph_disconnect(
   int to_bus,
 );
 
-/// [control] Removes an event connection. The notes that sound at the event
-/// input it led to end with the block that takes the commit, with one note off
-/// each, for their own could arrive no more: all of them, also those of another
-/// connection to that input. A connection that goes with the node in front of it
-/// closes nothing: that node hands on the note offs it gets.
+/// [control] Removes an event connection.
 @ffi.Native<
   ffi.Int32 Function(
     ffi.Pointer<AudGraph>,

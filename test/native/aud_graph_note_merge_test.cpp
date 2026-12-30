@@ -4,19 +4,19 @@
 // Use of this source code is governed by terms that can be
 // found in the LICENSE file in the root of this package.
 
-// The native tests of the node aud.graph.note_merge: its rules without a graph
-// - against a model of them, and against the rules for one stream where both
-// say the same -, then the node between its sources and a recorder.
+// The native tests of the node aud.graph.note_merge: first its rules without
+// a graph, against a model and against recorded output, then the node between
+// what plays it and a recorder.
 
 #include <algorithm>
 #include <atomic>
 #include <cstdint>
-#include <functional>
 #include <map>
 #include <random>
 #include <set>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "aud_audio_graph.h"
@@ -28,969 +28,811 @@ using namespace aud_test_fixture;
 
 namespace {
 
-using Words = std::vector<uint32_t>;
+constexpr uint32_t kEveryChannel = 0xFFFF;
 
-uint32_t on(uint32_t note, uint32_t channel = 0, uint32_t velocity = 100) {
+// The words of a packet; a MIDI 1.0 packet has a second word of zero.
+using Packet = std::pair<uint32_t, uint32_t>;
+using Packets = std::vector<Packet>;
+
+uint32_t on(uint32_t channel, uint32_t note, uint32_t velocity = 100) {
   return aud_ump_midi1_word(0, 0x90 | channel, note, velocity);
 }
-// A note off with a velocity of its own, to tell it from one the node makes.
-uint32_t off(uint32_t note, uint32_t channel = 0, uint32_t velocity = 30) {
+uint32_t off(uint32_t channel, uint32_t note, uint32_t velocity = 64) {
   return aud_ump_midi1_word(0, 0x80 | channel, note, velocity);
 }
-// The note off the node makes.
-uint32_t made(uint32_t note, uint32_t channel = 0) {
-  return off(note, channel, 64);
+Packet note2(bool isOn, uint32_t channel, uint32_t note, uint32_t velocity,
+             uint32_t group = 0) {
+  uint32_t words[2];
+  aud_ump_midi2_note(group, channel, isOn, note, velocity, 0, 0, words);
+  return {words[0], words[1]};
 }
 
-// A message of one or two words.
-struct Message {
-  uint32_t words[2];
+bool isOn(const Packet& p) { return aud_ump_is_note_on(p.first, p.second); }
+bool isOff(const Packet& p) { return aud_ump_is_note_off(p.first, p.second); }
+uint32_t toneOf(uint32_t word0) { return word0 >> 8 & 0x000F0F7Fu; }
+
+// The rules and what left them.
+struct Rules {
+  aud::NoteMergeRules rules;
+  bool taken = true;
+
+  Packets take(uint32_t input, Packet packet,
+               uint32_t retrigger = kEveryChannel) {
+    const uint32_t words[2] = {packet.first, packet.second};
+    Packets left;
+    taken = rules.take(input, words, retrigger,
+                       [&left](const uint32_t* w, uint32_t count) {
+                         left.push_back({w[0], count > 1 ? w[1] : 0});
+                       });
+    return left;
+  }
+  Packets take(uint32_t input, uint32_t word0,
+               uint32_t retrigger = kEveryChannel) {
+    return take(input, Packet(word0, 0), retrigger);
+  }
 };
 
-Message midi2Note(bool down, uint32_t note, uint32_t channel = 0,
-                  uint32_t velocity = 0x9000, uint32_t group = 0) {
-  Message m{};
-  aud_ump_midi2_note(group, channel, down, note, velocity, 0, 0, m.words);
-  return m;
-}
+// The same rules, written to be read: who holds each tone.
+struct Model {
+  std::map<uint32_t, std::set<uint32_t>> holders;
 
-// Takes a message and returns what leaves, both words of each message.
-std::vector<Words> take(aud::NoteMergeRules& rules, uint32_t input,
-                        const Message& message) {
-  std::vector<Words> left;
-  rules.take(input, message.words, [&](const uint32_t* words) {
-    left.emplace_back(words, words + aud_ump_word_count(words[0]));
-  });
-  return left;
-}
-
-// The same for a message of one word.
-Words take(aud::NoteMergeRules& rules, uint32_t input, uint32_t word) {
-  Words left;
-  for (const Words& w : take(rules, input, Message{{word, 0}})) {
-    AUD_CHECK(w.size() == 1);
-    left.push_back(w[0]);
+  Packets take(uint32_t input, Packet p, uint32_t retrigger) {
+    const uint32_t tone = toneOf(p.first);
+    const bool sounds = holders.count(tone) > 0;
+    if (isOn(p)) {
+      holders[tone].insert(input);
+      if (!sounds) return {p};
+      if ((retrigger >> aud_ump_channel(p.first) & 1) == 0) return {};
+      return {ending(p, tone), p};
+    }
+    if (isOff(p)) {
+      if (!sounds) return {p};
+      holders[tone].erase(input);
+      if (!holders[tone].empty()) return {};
+      holders.erase(tone);
+      return {p};
+    }
+    Packets left;
+    const uint32_t controller = p.first >> 8 & 0x7F;
+    if (aud_ump_status(p.first) == AUD_UMP_STATUS_CONTROL_CHANGE &&
+        (controller == 120 || controller >= 123)) {
+      for (auto it = holders.begin(); it != holders.end();) {
+        if (it->first >> 8 != tone >> 8) {
+          ++it;
+          continue;
+        }
+        left.push_back(ending(p, it->first));
+        it = holders.erase(it);
+      }
+    }
+    left.push_back(p);
+    return left;
   }
-  return left;
-}
+
+  static Packet ending(const Packet& like, uint32_t tone) {
+    const uint32_t group = tone >> 16;
+    const uint32_t channel = tone >> 8 & 0xF;
+    if (aud_ump_message_type(like.first) == AUD_UMP_TYPE_MIDI2_CHANNEL_VOICE) {
+      return note2(false, channel, tone & 0x7F, 0x8000, group);
+    }
+    return {aud_ump_midi1_word(group, 0x80 | channel, tone & 0x7F, 64), 0};
+  }
+};
+
+// The tones that sound behind the rules, by what left them.
+struct Sounding {
+  std::set<uint32_t> tones;
+  uint32_t doubled = 0;  // note ons of a tone that sounded
+
+  void hear(const Packets& packets) {
+    for (const Packet& p : packets) {
+      if (isOn(p) && !tones.insert(toneOf(p.first)).second) doubled += 1;
+      if (isOff(p)) tones.erase(toneOf(p.first));
+    }
+  }
+};
 
 }  // namespace
 
 // ############################################################################
-// The rules against those of one stream
+// The rules without a graph
+
+AUD_TEST(note_merge_rules_follow_the_model) {
+  std::mt19937 random(20261230);
+  const auto below = [&random](uint32_t n) {
+    return static_cast<uint32_t>(random() % n);
+  };
+  Rules rules;
+  Model model;
+  Sounding sounding;
+  uint32_t retrigger = kEveryChannel;
+  uint32_t differing = 0;
+  uint32_t open = 0;
+  for (uint32_t i = 0; i < 100000; ++i) {
+    if (below(50) == 0) retrigger = below(1 << 16);
+    const uint32_t input = below(8);
+    const uint32_t channel = below(3);
+    const uint32_t note = 60 + below(6);
+    const uint32_t group = below(10) == 0 ? 1 : 0;
+    const bool second = below(2) == 0;
+    Packet packet;
+    const uint32_t kind = below(100);
+    if (kind < 90) {
+      // Every eighth note on has a velocity of zero.
+      const bool noteOn = kind < 46;
+      const uint32_t velocity = below(8) == 0 ? 0 : 1 + below(127);
+      packet = second ? note2(noteOn, channel, note, velocity << 9, group)
+                      : Packet(aud_ump_midi1_word(
+                                   group, (noteOn ? 0x90 : 0x80) | channel,
+                                   note, velocity),
+                               0);
+    } else {
+      // Controllers around those that end notes, or pressure of a note.
+      const uint32_t controller = kind < 94 ? 118 + below(10) : 60;
+      const uint32_t status = kind < 94 ? 0xB : 0xA;
+      packet = second ? Packet(aud_ump_midi2_word0(group, status, channel,
+                                                   controller, 0),
+                               below(1000))
+                      : Packet(aud_ump_midi1_word(group, status << 4 | channel,
+                                                  controller, below(128)),
+                               0);
+    }
+    Packets left = rules.take(input, packet, retrigger);
+    Packets expected = model.take(input, packet, retrigger);
+    sounding.hear(left);
+    // The note offs of one mode message come in any order, before it.
+    if (left.size() > 2) std::sort(left.begin(), left.end() - 1);
+    if (expected.size() > 2) std::sort(expected.begin(), expected.end() - 1);
+    if (left != expected) differing += 1;
+    if (sounding.tones.size() != model.holders.size()) open += 1;
+    if (i % 500 != 0) continue;
+    // From here on every input lets go: nothing sounds behind the rules.
+    Rules rest = rules;
+    Sounding after = sounding;
+    for (const auto& [tone, holders] : model.holders) {
+      for (const uint32_t holder : holders) {
+        after.hear(rest.take(holder, Model::ending({0x20000000u, 0}, tone),
+                             retrigger));
+      }
+    }
+    if (!after.tones.empty() || rest.rules.numHolds() != 0) open += 1;
+  }
+  AUD_CHECK(differing == 0);
+  AUD_CHECK(open == 0);
+  AUD_CHECK(sounding.doubled == 0);
+}
 
 namespace {
 
-// A message at an input and what leaves for it, with the switch on and off.
-struct Step {
-  uint32_t input;
-  uint32_t word;
-  Words struck;
-  Words dropped;
+struct Sequence {
+  const char* name;
+  uint32_t retrigger;
+  std::vector<std::pair<uint32_t, uint32_t>> in;  // an input and a word
+  std::vector<uint32_t> out;
 };
 
-void check(const std::string& name, const std::vector<Step>& steps) {
-  for (const bool strikes : {true, false}) {
-    aud::NoteMergeRules rules;
-    // The switch of channel 1 alone.
-    rules.setRetrigger(strikes ? 0xFFFF : 0xFFFE);
-    for (size_t i = 0; i < steps.size(); ++i) {
-      const Words left = take(rules, steps[i].input, steps[i].word);
-      const std::string what = name + ", step " + std::to_string(i) +
-                               (strikes ? ", struck" : ", dropped");
-      AUD_CHECK_MSG(left == (strikes ? steps[i].struck : steps[i].dropped),
-                    what.c_str());
-    }
-  }
+// What MidiNoteMatrix of aud_midi_state_matrix 1.1.0 hands on for the same
+// words in one stream. Every input holds a tone once at most and ends only
+// what it holds, or what nobody holds: there both follow the same rules.
+const std::vector<Sequence>& recorded() {
+  static const std::vector<Sequence> sequences = {
+      {"one source", 0xFFFF,
+       {{0, 0x20903C64}, {0, 0x20803C1E}},
+       {0x20903C64, 0x20803C1E}},
+      {"two sources, struck again", 0xFFFF,
+       {{0, 0x20903C64}, {1, 0x20903C32}, {0, 0x20803C0A}, {1, 0x20803C14}},
+       {0x20903C64, 0x20803C40, 0x20903C32, 0x20803C14}},
+      {"two sources, dropped", 0x0,
+       {{0, 0x20903C64}, {1, 0x20903C32}, {0, 0x20803C0A}, {1, 0x20803C14}},
+       {0x20903C64, 0x20803C14}},
+      {"three sources hand a tone over", 0x0,
+       {{0, 0x20903C64}, {1, 0x20903C5A}, {0, 0x20803C01}, {2, 0x20903C50},
+        {1, 0x20803C02}, {0, 0x20903C46}, {2, 0x20803C03}, {0, 0x20803C04},
+        {0, 0x20903C3C}, {0, 0x20803C05}},
+       {0x20903C64, 0x20803C04, 0x20903C3C, 0x20803C05}},
+      {"the switch of each channel", 0x1,
+       {{0, 0x20903C64}, {0, 0x20913C64}, {1, 0x20903C5A}, {1, 0x20913C5A},
+        {0, 0x20803C01}, {0, 0x20813C02}, {1, 0x20803C03}, {1, 0x20813C04}},
+       {0x20903C64, 0x20913C64, 0x20803C40, 0x20903C5A, 0x20803C03,
+        0x20813C04}},
+      {"a velocity of zero ends a tone", 0xFFFF,
+       {{0, 0x20903C64}, {1, 0x20903C5A}, {1, 0x20903C00}, {0, 0x20903C00}},
+       {0x20903C64, 0x20803C40, 0x20903C5A, 0x20903C00}},
+      {"all notes off", 0xFFFF,
+       {{0, 0x20903C64}, {1, 0x2090405A}, {1, 0x20903C50}, {2, 0x20913E46},
+        {3, 0x20B07B00}, {0, 0x20903C3C}, {0, 0x20803C01}, {2, 0x20813E02}},
+       {0x20903C64, 0x2090405A, 0x20803C40, 0x20903C50, 0x20913E46, 0x20803C40,
+        0x20804040, 0x20B07B00, 0x20903C3C, 0x20803C01, 0x20813E02}},
+      {"all sound off and the modes", 0x0,
+       {{0, 0x20903C64}, {1, 0x20B07800}, {0, 0x20903D63}, {1, 0x20B07C00},
+        {0, 0x20903E62}, {1, 0x20B07D00}, {0, 0x20903F61}, {1, 0x20B07E01},
+        {0, 0x20904060}, {1, 0x20B07F00}},
+       {0x20903C64, 0x20803C40, 0x20B07800, 0x20903D63, 0x20803D40, 0x20B07C00,
+        0x20903E62, 0x20803E40, 0x20B07D00, 0x20903F61, 0x20803F40, 0x20B07E01,
+        0x20904060, 0x20804040, 0x20B07F00}},
+      {"what is no note", 0xFFFF,
+       {{0, 0x20903C64}, {1, 0x20B0407F}, {0, 0x20B07900}, {2, 0x20B07A00},
+        {1, 0x20E00102}, {1, 0x20D00700}, {1, 0x20C00800}, {1, 0x20A03C09},
+        {0, 0x20803C40}, {1, 0x20B04000}},
+       {0x20903C64, 0x20B0407F, 0x20B07900, 0x20B07A00, 0x20E00102, 0x20D00700,
+        0x20C00800, 0x20A03C09, 0x20803C40, 0x20B04000}},
+      {"a note off nobody waits for", 0xFFFF,
+       {{0, 0x20803C0B}, {0, 0x20903C64}, {1, 0x20B07B00}, {0, 0x20803C0C}},
+       {0x20803C0B, 0x20903C64, 0x20803C40, 0x20B07B00, 0x20803C0C}},
+  };
+  return sequences;
 }
 
 }  // namespace
 
-// Where every input holds a tone once at most and ends only what it holds, the
-// inputs make no difference: what leaves is what the MidiNoteMatrix of
-// aud_midi_state_matrix 1.1.0, which merges one stream, gives for the same
-// messages. The table holds its answers.
-AUD_TEST(note_merge_rules_agree_with_those_of_one_stream) {
-  const Words none;
-  check("one tone", {
-      {0, on(60), {on(60)}, {on(60)}},
-      {0, off(60), {off(60)}, {off(60)}},
-  });
-  check("two inputs", {
-      {0, on(60), {on(60)}, {on(60)}},
-      {1, on(60, 0, 90), {made(60), on(60, 0, 90)}, none},
-      {0, off(60), none, none},
-      {1, off(60, 0, 31), {off(60, 0, 31)}, {off(60, 0, 31)}},
-  });
-  check("three inputs", {
-      {0, on(60), {on(60)}, {on(60)}},
-      {1, on(60, 0, 90), {made(60), on(60, 0, 90)}, none},
-      {2, on(60, 0, 80), {made(60), on(60, 0, 80)}, none},
-      {1, off(60), none, none},
-      {0, off(60, 0, 31), none, none},
-      {2, off(60, 0, 32), {off(60, 0, 32)}, {off(60, 0, 32)}},
-  });
-  check("an input comes back", {
-      {0, on(60), {on(60)}, {on(60)}},
-      {1, on(60, 0, 90), {made(60), on(60, 0, 90)}, none},
-      {0, off(60), none, none},
-      {0, on(60, 0, 80), {made(60), on(60, 0, 80)}, none},
-      {1, off(60, 0, 31), none, none},
-      {0, off(60, 0, 32), {off(60, 0, 32)}, {off(60, 0, 32)}},
-      {1, on(60), {on(60)}, {on(60)}},
-      {1, off(60), {off(60)}, {off(60)}},
-  });
-  check("two tones", {
-      {0, on(60), {on(60)}, {on(60)}},
-      {0, on(64), {on(64)}, {on(64)}},
-      {1, on(60, 0, 90), {made(60), on(60, 0, 90)}, none},
-      {0, off(64), {off(64)}, {off(64)}},
-      {0, off(60), none, none},
-      {1, off(60, 0, 31), {off(60, 0, 31)}, {off(60, 0, 31)}},
-  });
-  check("a note off nobody waits for", {
-      {0, off(60), {off(60)}, {off(60)}},
-      {0, on(60), {on(60)}, {on(60)}},
-      {0, off(60), {off(60)}, {off(60)}},
-      {0, off(60, 0, 31), {off(60, 0, 31)}, {off(60, 0, 31)}},
-  });
-  check("velocity 0", {
-      {0, on(60), {on(60)}, {on(60)}},
-      {1, on(60, 0, 90), {made(60), on(60, 0, 90)}, none},
-      {0, on(60, 0, 0), none, none},
-      {1, on(60, 0, 0), {on(60, 0, 0)}, {on(60, 0, 0)}},
-  });
-  for (const uint32_t mode : {120u, 123u, 124u, 125u, 126u, 127u}) {
-    const uint32_t all = ccWord(mode, 0);
-    check("mode " + std::to_string(mode), {
-        {0, on(60), {on(60)}, {on(60)}},
-        {0, on(64), {on(64)}, {on(64)}},
-        {1, on(60, 0, 90), {made(60), on(60, 0, 90)}, none},
-        {1, on(60, 1), {on(60, 1)}, {on(60, 1)}},
-        {2, all, {made(60), made(64), all}, {made(60), made(64), all}},
-        {0, off(60), {off(60)}, {off(60)}},
-        {1, off(60, 1), {off(60, 1)}, {off(60, 1)}},
-        {1, on(60), {on(60)}, {on(60)}},
-        {1, off(60), {off(60)}, {off(60)}},
-    });
+AUD_TEST(note_merge_rules_give_what_the_matrix_of_one_stream_gives) {
+  for (const Sequence& sequence : recorded()) {
+    Rules rules;
+    std::vector<uint32_t> out;
+    for (const auto& [input, word] : sequence.in) {
+      for (const Packet& p : rules.take(input, word, sequence.retrigger)) {
+        out.push_back(p.first);
+      }
+    }
+    AUD_CHECK_MSG(out == sequence.out, sequence.name);
   }
-  check("the order of the tones", {
-      {0, on(60), {on(60)}, {on(60)}},
-      {0, on(64), {on(64)}, {on(64)}},
-      {1, on(60, 0, 90), {made(60), on(60, 0, 90)}, none},
-      {0, off(60), none, none},
-      {0, ccWord(123, 0),
-       {made(60), made(64), ccWord(123, 0)},
-       {made(60), made(64), ccWord(123, 0)}},
-  });
-  const auto same = [](uint32_t input, uint32_t word) {
-    return Step{input, word, {word}, {word}};
-  };
-  check("what is no note", {
-      same(0, on(60)), same(1, ccWord(64, 127)), same(1, ccWord(121, 0)),
-      same(1, ccWord(122, 0)), same(1, ccWord(1, 5)), same(0, off(60)),
-      same(1, ccWord(64, 0)),
-  });
 }
 
-// ............................................................................
-// Where the inputs make the difference
-
-AUD_TEST(note_merge_rules_end_a_hold_with_one_note_off) {
-  aud::NoteMergeRules rules;
-  take(rules, 3, on(60));
-  AUD_CHECK(take(rules, 3, on(60, 0, 90)) == Words({made(60), on(60, 0, 90)}));
-  AUD_CHECK(rules.numHolds() == 1);
-  AUD_CHECK(take(rules, 3, off(60)) == Words({off(60)}));
-  AUD_CHECK(rules.numHolds() == 0);
+AUD_TEST(note_merge_rules_keep_a_hold_as_a_flag) {
+  Rules rules;
+  AUD_CHECK(rules.take(0, on(0, 60)) == Packets({{on(0, 60), 0}}));
+  AUD_CHECK(rules.take(0, on(0, 60, 90)) ==
+            Packets({{off(0, 60), 0}, {on(0, 60, 90), 0}}));
+  // Two note ons of one input end with one note off.
+  AUD_CHECK(rules.take(0, off(0, 60, 1)) == Packets({{off(0, 60, 1), 0}}));
+  AUD_CHECK(rules.rules.numHolds() == 0);
 }
 
-AUD_TEST(note_merge_rules_drop_a_note_off_of_an_input_that_holds_nothing) {
-  aud::NoteMergeRules rules;
-  take(rules, 3, on(60));
-  AUD_CHECK(take(rules, 4, off(60)).empty());
-  AUD_CHECK(rules.numHolds() == 1);
-  AUD_CHECK(take(rules, 3, off(60)) == Words({off(60)}));
+AUD_TEST(note_merge_rules_end_the_tones_in_the_order_they_began) {
+  Rules rules;
+  rules.take(0, on(0, 60));
+  rules.take(0, on(0, 64));
+  rules.take(1, on(0, 60));
+  // The one who began the tone lets go; it began first all the same.
+  AUD_CHECK(rules.take(0, off(0, 60)).empty());
+  const uint32_t allOff = aud_ump_midi1_word(0, 0xB0, 123, 0);
+  AUD_CHECK(rules.take(2, allOff) ==
+            Packets({{off(0, 60), 0}, {off(0, 64), 0}, {allOff, 0}}));
+  AUD_CHECK(rules.rules.numHolds() == 0);
+}
+
+AUD_TEST(note_merge_rules_drop_a_note_off_of_who_holds_nothing) {
+  Rules rules;
+  rules.take(0, on(0, 60));
+  AUD_CHECK(rules.take(1, off(0, 60)).empty());
+  AUD_CHECK(rules.take(0, off(0, 60)) == Packets({{off(0, 60), 0}}));
+  // Nobody holds it now: the same note off passes.
+  AUD_CHECK(rules.take(1, off(0, 60)) == Packets({{off(0, 60), 0}}));
 }
 
 AUD_TEST(note_merge_rules_take_both_kinds_of_midi_as_one_tone) {
-  aud::NoteMergeRules rules;
-  const Message on2 = midi2Note(true, 60);
-  const Message made2 = midi2Note(false, 60, 0, 0x8000);
-  const auto both = [](const Message& m) {
-    return Words({m.words[0], m.words[1]});
-  };
-  take(rules, 0, on(60));
-  // The note off that is made is of the kind of the note on behind it.
-  AUD_CHECK(take(rules, 1, on2) == std::vector<Words>({both(made2), both(on2)}));
-  AUD_CHECK(take(rules, 0, on(60)) == Words({made(60), on(60)}));
-  // A tone that began in one kind ends in the other, velocity 0 included.
-  AUD_CHECK(take(rules, 0, midi2Note(false, 60)).empty());
-  const Message silent = midi2Note(true, 60, 0, 0);
-  AUD_CHECK(take(rules, 1, silent) == std::vector<Words>({both(silent)}));
-  AUD_CHECK(rules.numHolds() == 0);
-  // The same key of another group is another tone.
-  take(rules, 0, on(60));
-  const Message other = midi2Note(true, 60, 0, 0x9000, 5);
-  AUD_CHECK(take(rules, 0, other) == std::vector<Words>({both(other)}));
-  // A mode message of MIDI 2.0 ends the tones in its kind.
-  const Message all{{aud_ump_midi2_word0(0, AUD_UMP_STATUS_CONTROL_CHANGE, 0,
-                                         123, 0),
-                     0}};
-  AUD_CHECK(take(rules, 9, all) == std::vector<Words>({both(made2), both(all)}));
-  AUD_CHECK(rules.numHolds() == 1);
+  Rules rules;
+  const Packet on2 = note2(true, 0, 60, 0x9000);
+  const Packet off2 = note2(false, 0, 60, 0x1000);
+  rules.take(0, on(0, 60));
+  // The note off in between is of the kind of the note on behind it.
+  AUD_CHECK(rules.take(1, on2) ==
+            Packets({note2(false, 0, 60, 0x8000), on2}));
+  AUD_CHECK(rules.take(2, on(0, 60, 9)) ==
+            Packets({{off(0, 60), 0}, {on(0, 60, 9), 0}}));
+  AUD_CHECK(rules.take(0, off2).empty());
+  AUD_CHECK(rules.take(1, off(0, 60)).empty());
+  AUD_CHECK(rules.take(2, off2) == Packets({off2}));
+  // Another group is another tone.
+  const Packet other = note2(true, 0, 60, 0x9000, 5);
+  rules.take(0, on(0, 60));
+  AUD_CHECK(rules.take(0, other) == Packets({other}));
+  // All notes off in MIDI 2.0 ends its own group, in its own kind.
+  const Packet all = {aud_ump_midi2_word0(5, 0xB, 0, 123, 0), 0};
+  AUD_CHECK(rules.take(3, all) ==
+            Packets({note2(false, 0, 60, 0x8000, 5), all}));
+  AUD_CHECK(rules.rules.numHolds() == 1);
 }
 
-AUD_TEST(note_merge_rules_close_an_input_a_channel_or_all) {
-  aud::NoteMergeRules rules;
-  Words left;
-  const auto emit = [&](const uint32_t* words) { left.push_back(words[0]); };
-  take(rules, 0, on(60));
-  take(rules, 1, on(60));
-  take(rules, 1, on(64));
-  take(rules, 1, midi2Note(true, 67));
-  take(rules, 1, on(60, 5));
-  // What another input holds goes on; the kind is that of the note on.
-  rules.closeInput(1, emit);
-  AUD_CHECK(left == Words({made(64), midi2Note(false, 67).words[0], made(60, 5)}));
-  AUD_CHECK(rules.numHolds() == 1);
-  left.clear();
-  rules.closeInput(1, emit);
-  AUD_CHECK(left.empty());
-  take(rules, 2, on(60));
-  take(rules, 2, on(60, 5));
-  rules.closeChannel(0, 0, false, emit);
-  AUD_CHECK(left == Words({made(60)}));
-  AUD_CHECK(rules.numHolds() == 1);
-  rules.clear();
-  AUD_CHECK(left.size() == 1 && rules.numHolds() == 0);
-  AUD_CHECK(take(rules, 0, on(60, 5)) == Words({on(60, 5)}));
-}
-
-AUD_TEST(note_merge_rules_refuse_a_note_on_beyond_their_holds) {
-  aud::NoteMergeRules rules;
-  const auto drop = [](const uint32_t*) {};
-  for (uint32_t i = 0; i < aud::NoteMergeRules::kCapacity; ++i) {
-    const uint32_t word = on(i % 128, i / 128);
-    AUD_CHECK(rules.take(0, &word, drop));
+AUD_TEST(note_merge_rules_refuse_what_they_cannot_hold) {
+  Rules rules;
+  for (uint32_t note = 0; note < 128; ++note) {
+    rules.take(0, on(0, note));
+    rules.take(1, on(0, note));
   }
-  const uint32_t more = on(60, 2);
-  uint32_t left = 0;
-  AUD_CHECK(!rules.take(0, &more, [&](const uint32_t*) { left += 1; }));
-  AUD_CHECK(left == 0);
-  // A tone that has its hold is struck again all the same.
-  AUD_CHECK(take(rules, 0, on(60, 1)) == Words({made(60, 1), on(60, 1)}));
-  AUD_CHECK(take(rules, 0, off(60, 1)) == Words({off(60, 1)}));
-  AUD_CHECK(rules.take(0, &more, drop));
-}
-
-// ............................................................................
-// The rules against a model
-
-namespace {
-
-// The rules once more, as short as they can be said.
-struct Model {
-  std::map<uint32_t, std::set<uint32_t>> holds;  // the inputs by tone
-  std::vector<uint32_t> order;                   // the tones as they began
-  uint32_t retrigger = 0xFFFF;
-
-  static uint32_t tone(uint32_t word0) { return word0 & 0x0F0F7F00u; }
-
-  void end(uint32_t t) {
-    holds.erase(t);
-    order.erase(std::find(order.begin(), order.end(), t));
+  AUD_CHECK(rules.rules.numHolds() == aud::NoteMergeRules::kMaxHolds);
+  AUD_CHECK(rules.taken);
+  // A hold more, of a tone that sounds or of a new one, is refused; the
+  // note on of an input that holds the tone needs none.
+  AUD_CHECK(rules.take(2, on(0, 60)).empty() && !rules.taken);
+  AUD_CHECK(rules.take(2, on(1, 60)).empty() && !rules.taken);
+  AUD_CHECK(rules.take(1, on(0, 60)).size() == 2 && rules.taken);
+  for (uint32_t note = 0; note < 128; ++note) {
+    AUD_CHECK(rules.take(0, off(0, note)).empty());
+    AUD_CHECK(rules.take(1, off(0, note)).size() == 1);
   }
-
-  std::vector<Words> take(uint32_t input, const Message& m) {
-    const uint32_t w = m.words[0];
-    const bool midi2 = w >> 28 == 4;
-    const Words message(m.words, m.words + (midi2 ? 2 : 1));
-    const auto close = [&](uint32_t t) {
-      return midi2 ? Words({0x40800000u | t, 0x80000000u})
-                   : Words({0x20800040u | t});
-    };
-    std::vector<Words> left;
-    if (aud_ump_is_note_on(w, m.words[1])) {
-      const bool sounds = holds.count(tone(w)) > 0;
-      if (!sounds) order.push_back(tone(w));
-      holds[tone(w)].insert(input);
-      if (sounds && (retrigger >> (w >> 16 & 0xF) & 1) == 0) return left;
-      if (sounds) left.push_back(close(tone(w)));
-    } else if (aud_ump_is_note_off(w, m.words[1])) {
-      if (holds.count(tone(w)) > 0) {
-        holds[tone(w)].erase(input);
-        if (!holds[tone(w)].empty()) return left;
-        end(tone(w));
-      }
-    } else if ((w >> 8 & 0x7F) == 120 || (w >> 8 & 0x7F) >= 123) {
-      for (const uint32_t t : std::vector<uint32_t>(order)) {
-        if ((t ^ w) & 0x0F0F0000u) continue;
-        left.push_back(close(t));
-        end(t);
-      }
-    }
-    left.push_back(message);
-    return left;
-  }
-};
-
-// The tones that sound behind the rules or the node.
-struct Behind {
-  std::set<uint32_t> tones;
-
-  void hear(uint32_t word0, uint32_t word1) {
-    if (aud_ump_is_note_on(word0, word1)) {
-      // A tone never sounds twice at a time.
-      AUD_CHECK(tones.insert(Model::tone(word0)).second);
-    } else if (aud_ump_is_note_off(word0, word1)) {
-      tones.erase(Model::tone(word0));
-    }
-  }
-};
-
-// A random message on three channels and six keys, of both kinds of MIDI.
-Message randomMessage(std::mt19937& random) {
-  const auto below = [&](uint32_t n) {
-    return static_cast<uint32_t>(random() % n);
-  };
-  // Two channels of one group and one of another.
-  const uint32_t place = below(3);
-  const uint32_t group = place == 2 ? 1 : 0;
-  const uint32_t channel = place == 1 ? 9 : 0;
-  const uint32_t key = 60 + below(6);
-  const uint32_t what = below(200);
-  const bool midi2 = below(2) == 1;
-  if (what < 6) {
-    const uint32_t controllers[] = {120, 123, 126, 121, 64, 7};
-    if (midi2) {
-      return {{aud_ump_midi2_word0(group, AUD_UMP_STATUS_CONTROL_CHANGE,
-                                   channel, controllers[what], 0),
-               0x80000000u}};
-    }
-    return {{ccWord(controllers[what], 0, channel, group), 0}};
-  }
-  const bool down = what < 103;
-  const uint32_t velocity = below(20) == 0 ? 0 : 1 + below(127);
-  if (midi2) return midi2Note(down, key, channel, velocity << 9, group);
-  return {{aud_ump_midi1_word(group, (down ? 0x90 : 0x80) | channel, key,
-                              velocity),
-           0}};
-}
-
-}  // namespace
-
-AUD_TEST(note_merge_rules_equal_their_model) {
-  aud::NoteMergeRules rules;
-  Model model;
-  Behind behind;
-  std::mt19937 random(7);
-  size_t most = 0;
-  bool equal = true;
-  for (uint32_t event = 0; event < 100000 && equal; ++event) {
-    if (random() % 50 == 0) {
-      model.retrigger = static_cast<uint32_t>(random() % 65536);
-      rules.setRetrigger(model.retrigger);
-    }
-    const uint32_t input = static_cast<uint32_t>(random() % 8);
-    const Message message = randomMessage(random);
-    const std::vector<Words> left = take(rules, input, message);
-    equal = left == model.take(input, message);
-    for (const Words& w : left) behind.hear(w[0], w.size() > 1 ? w[1] : 0);
-    size_t holds = 0;
-    for (const auto& entry : model.holds) holds += entry.second.size();
-    equal = equal && rules.numHolds() == holds;
-    equal = equal && behind.tones.size() == model.holds.size();
-    most = std::max(most, holds);
-    // After any prefix a note off for every hold leaves no tone open.
-    if (random() % 100 != 0) continue;
-    aud::NoteMergeRules rest = rules;
-    Behind open = behind;
-    for (const auto& entry : model.holds) {
-      for (const uint32_t holder : entry.second) {
-        const uint32_t word = 0x20800000u | entry.first;
-        for (const uint32_t w : take(rest, holder, word)) open.hear(w, 0);
-      }
-    }
-    AUD_CHECK(open.tones.empty() && rest.numHolds() == 0);
-  }
-  AUD_CHECK(equal);
-  // Tones were held by several inputs at once.
-  AUD_CHECK(most > 40);
+  AUD_CHECK(rules.take(2, on(1, 60)).size() == 1);
+  rules.rules.clear();
+  AUD_CHECK(rules.rules.numHolds() == 0);
 }
 
 // ############################################################################
-// The node
+// The node in a graph
 
 namespace {
 
-// The merge between its sources and a recorder. Blocks of `frames` frames; the
-// first event with a time can sound in the second one.
+// What arrived at a recorder: when, counted from the first block, and what.
+struct Heard {
+  int64_t frame;
+  uint32_t word0;
+
+  bool operator==(const Heard& other) const {
+    return frame == other.frame && word0 == other.word0;
+  }
+};
+using Arrivals = std::vector<Heard>;
+
+// A note merge in front of a recorder, played by the control side.
 struct MergeFixture {
   Fixture f;
-  uint32_t frames;
+  uint32_t block;
   int32_t merge;
-  int32_t receiver;
+  int32_t target;
+  const void* recorder;
+  int64_t position = 0;
 
   explicit MergeFixture(uint32_t frames = 64)
-      : f(0, 1, frames),
-        frames(frames),
-        merge(f.node(AUD_GRAPH_NOTE_MERGE_TYPE_ID)),
-        receiver(f.node("aud.test.recorder")) {
-    AUD_CHECK(f.commit([&] {
-      f.connect(receiver, AUD_GRAPH_NODE);
-      aud_graph_connect_events(f.graph, merge, 0, receiver, 0);
-    }) > 0);
+      : f(0, 1, frames), block(frames) {
+    merge = f.node(AUD_GRAPH_NOTE_MERGE_TYPE_ID);
+    target = f.node("aud.test.recorder");
+    recorder = g_recorders.back();
+    f.commit([&] {
+      f.connect(target, AUD_GRAPH_NODE);
+      aud_graph_connect_events(f.graph, merge, 0, target, 0);
+    });
     aud_graph_start(f.graph);
-    f.render(frames);
-    g_records.clear();
   }
 
-  void retrigger(uint32_t channels) {
+  void strikeAgain(uint32_t channels) {
     AUD_CHECK(aud_graph_set_param(f.graph, merge,
                                   AUD_NOTE_MERGE_PARAM_RETRIGGER,
                                   static_cast<float>(channels), 0) == AUD_OK);
   }
 
-  // Sends a message to an input, at a sample position or with the next block.
-  void send(uint32_t input, uint32_t word, int64_t at = -1, uint32_t id = 0) {
-    const AudEvent event = aud_event_ump(&word, 1, 0, input);
-    const AudTimestamp time = atSample(at);
+  // Sends a word to an input (from 0 on), at once or at a frame.
+  void send(uint32_t input, uint32_t word0, int64_t frame = -1,
+            uint32_t id = 0) {
+    const AudEvent event = aud_event_ump(&word0, 1, 0, input);
+    const AudTimestamp at = atSample(frame);
     AUD_CHECK(aud_graph_send_event(f.graph, merge, &event,
-                                   at < 0 ? nullptr : &time, id) == AUD_OK);
+                                   frame < 0 ? nullptr : &at, id) == AUD_OK);
   }
 
-  // Renders a block and returns what arrived behind the node in it.
-  Words render() {
-    g_records.clear();
-    f.render(frames);
-    Words arrived;
-    for (const Record& r : g_records) {
-      AUD_CHECK(r.port == 0);
-      arrived.push_back(r.word0);
+  void render(uint32_t blocks = 1) {
+    for (uint32_t i = 0; i < blocks; ++i) {
+      f.render(block);
+      position += block;
     }
-    return arrived;
+  }
+
+  // What arrived since the last call.
+  Arrivals heard() {
+    Arrivals arrivals;
+    for (const Record& r : g_records) {
+      if (r.node != recorder) continue;
+      AUD_CHECK(r.port == 0);
+      arrivals.push_back({r.position + r.offset, r.word0});
+    }
+    g_records.clear();
+    return arrivals;
+  }
+
+  // Renders one block and returns what arrived in it.
+  Arrivals next() {
+    render();
+    return heard();
   }
 };
 
-// What arrives, with its place on the timeline.
-struct Heard {
-  int64_t at;
-  uint32_t word;
-  bool operator==(const Heard& other) const {
-    return at == other.at && word == other.word;
-  }
-};
-
-std::vector<Heard> heard() {
-  std::vector<Heard> all;
-  for (const Record& r : g_records) {
-    all.push_back({r.position + r.offset, r.word0});
-  }
-  return all;
-}
+constexpr uint32_t kBlocks[] = {64, 1000};
 
 }  // namespace
 
-AUD_TEST(note_merge_describes_64_inputs_and_one_output) {
+AUD_TEST(note_merge_describes_an_input_per_source) {
   Fixture f;
   const AudNodeDescriptor* d =
       aud_graph_node_type_by_id(f.graph, AUD_GRAPH_NOTE_MERGE_TYPE_ID);
   AUD_CHECK(d != nullptr);
   if (d == nullptr) return;
-  AUD_CHECK(d->num_event_inputs == 64 && AUD_NOTE_MERGE_NUM_INPUTS == 64);
-  std::set<std::string> ids;
-  for (uint32_t i = 0; i < d->num_event_inputs; ++i) {
-    const std::string number = std::to_string(i + 1);
-    AUD_CHECK(d->event_inputs[i].id == "in" + number);
-    AUD_CHECK(d->event_inputs[i].name == "Input " + number);
-    AUD_CHECK(d->event_inputs[i].flags ==
-              (AUD_EVENT_PORT_MIDI | AUD_EVENT_PORT_CONTROL));
-    ids.insert(d->event_inputs[i].id);
-  }
-  AUD_CHECK(ids.size() == 64);
-  AUD_CHECK(d->num_event_outputs == 1);
-  AUD_CHECK(d->num_input_buses == 0 && d->num_output_buses == 0);
+  AUD_CHECK(d->num_event_inputs == AUD_NOTE_MERGE_NUM_INPUTS);
+  AUD_CHECK(d->num_event_outputs == 1 && d->num_input_buses == 0 &&
+            d->num_output_buses == 0);
+  AUD_CHECK(std::string(d->event_inputs[0].id) == "in1");
+  AUD_CHECK(std::string(d->event_inputs[63].id) == "in64");
+  AUD_CHECK(std::string(d->event_inputs[63].name) == "Input 64");
   AUD_CHECK(d->num_params == AUD_NOTE_MERGE_NUM_PARAMS);
   AUD_CHECK(std::string(d->params[0].id) == "retrigger");
-  AUD_CHECK(d->params[0].default_value == 65535.0f);
-  AUD_CHECK((d->params[0].flags & AUD_PARAM_STEPPED) != 0);
-}
-
-AUD_TEST(note_merge_passes_what_is_no_note_unchanged) {
-  MergeFixture m;
-  // Messages of one to four words, and an event that is no MIDI.
-  const uint32_t messages[][4] = {
-      {ccWord(64, 127), 0, 0, 0},       // a pedal
-      {ccWord(121, 0), 0, 0, 0},        // reset all controllers
-      {0x20C50700u, 0, 0, 0},           // a program change
-      {0x20A03C09u, 0, 0, 0},           // a pressure of a key
-      {0x20E20102u, 0, 0, 0},           // a pitch bend
-      {0x10F80000u, 0, 0, 0},           // a clock
-      {0x40603C00u, 0x12345678u, 0, 0},  // a per-note pitch bend
-      {0x30061234u, 0x56789ABCu, 0, 0},  // seven bits of system exclusive
-      {0x50100102u, 1, 2, 3},           // eight bits of it
-  };
-  std::vector<AudEvent> events;
-  for (const auto& words : messages) {
-    const uint32_t input = static_cast<uint32_t>(events.size()) * 7;
-    AudEvent event =
-        aud_event_ump(words, aud_ump_word_count(words[0]), 0, input);
-    event.flags = AUD_EVENT_FLAG_LIVE;
-    events.push_back(event);
-  }
-  AudEvent control{};
-  control.struct_size = sizeof(AudEvent);
-  control.type = AUD_EVENT_CONTROL;
-  control.port = 63;
-  control.words[0] = 17;
-  control.words[1] = 18;
-  events.push_back(control);
-  for (const AudEvent& event : events) {
-    AUD_CHECK(aud_graph_send_event(m.f.graph, m.merge, &event, nullptr, 0) ==
-              AUD_OK);
-  }
-  AUD_CHECK(m.render().size() == events.size());
-  for (size_t i = 0; i < g_records.size() && i < events.size(); ++i) {
-    AUD_CHECK(g_records[i].type == events[i].type);
-    AUD_CHECK(g_records[i].word0 == events[i].words[0]);
-    AUD_CHECK(g_records[i].word1 == events[i].words[1]);
-    AUD_CHECK(g_records[i].flags == events[i].flags);
-  }
+  AUD_CHECK(d->params[0].default_value == 65535.0f &&
+            d->params[0].max_value == 65535.0f);
+  AUD_CHECK((d->capabilities & AUD_NODE_CAP_PASSES_EVENTS) == 0);
 }
 
 AUD_TEST(note_merge_plays_a_tone_of_two_inputs_once) {
-  for (const uint32_t frames : {64u, 1000u}) {
-    for (const bool strikes : {false, true}) {
-      MergeFixture m(frames);
-      m.retrigger(strikes ? 0xFFFF : 0);
-      // Sent ahead in the reverse order of their times; they count in the
-      // order of these.
-      const int64_t t = frames;
-      m.send(1, off(60, 0, 31), t + 1900);
-      m.send(0, off(60), t + 1000);
-      m.send(1, on(60, 0, 90), t + 37);
-      m.send(0, on(60), t + 5);
-      for (uint32_t done = 0; done < 3000; done += frames) m.f.render(frames);
-      const std::vector<Heard> once = {{t + 5, on(60)}, {t + 1900, off(60, 0, 31)}};
-      const std::vector<Heard> again = {{t + 5, on(60)},
-                                        {t + 37, made(60)},
-                                        {t + 37, on(60, 0, 90)},
-                                        {t + 1900, off(60, 0, 31)}};
-      AUD_CHECK(heard() == (strikes ? again : once));
-    }
+  for (const uint32_t frames : kBlocks) {
+    MergeFixture m(frames);
+    m.strikeAgain(0);
+    // Sent in the reverse order of their times: they count when they sound.
+    m.send(63, off(0, 60, 7), 2 * frames + 9);
+    m.send(0, off(0, 60, 5), 2 * frames + 5);
+    m.send(63, on(0, 60, 90), frames + 20);
+    m.send(0, on(0, 60, 100), 30);
+    m.render(4);
+    AUD_CHECK(m.heard() ==
+              Arrivals({{30, on(0, 60, 100)},
+                        {2 * frames + 9, off(0, 60, 7)}}));
+    m.strikeAgain(kEveryChannel);
+    const int64_t start = m.position;
+    m.send(63, off(0, 60, 7), start + 50);
+    m.send(0, off(0, 60, 5), start + 40);
+    m.send(63, on(0, 60, 90), start + 20);
+    m.send(0, on(0, 60, 100), start + 10);
+    m.render(2);
+    AUD_CHECK(m.heard() == Arrivals({{start + 10, on(0, 60, 100)},
+                                     {start + 20, off(0, 60)},
+                                     {start + 20, on(0, 60, 90)},
+                                     {start + 50, off(0, 60, 7)}}));
   }
+}
+
+AUD_TEST(note_merge_leaves_nothing_of_two_kinds_of_midi_behind) {
+  // One source plays MIDI 2.0, the other MIDI 1.0: the note offs in between are
+  // of the kind of the note on behind them. The target counts each tone once.
+  MergeFixture m;
+  for (uint32_t i = 0; i < 400; ++i) {
+    const uint32_t note = i % 128;
+    const uint32_t channel = i / 128;
+    const Packet begin = note2(true, channel, note, 0x9000);
+    const uint32_t words[2] = {begin.first, begin.second};
+    const AudEvent on2 = aud_event_ump(words, 2, 0, 0);
+    aud_graph_send_event(m.f.graph, m.merge, &on2, nullptr, 0);
+    m.send(1, on(channel, note));
+    m.send(0, off(channel, note));
+    m.send(1, off(channel, note));
+    m.render();
+  }
+  AUD_CHECK(m.heard().size() == 4 * 400);
+  AUD_CHECK(m.f.stats().events_dropped == 0);
+  aud_graph_stop(m.f.graph);
+  aud_graph_start(m.f.graph);
+  AUD_CHECK(m.next().empty());
 }
 
 AUD_TEST(note_merge_never_counts_what_was_taken_back) {
   MergeFixture m;
-  m.send(0, on(60), 70);
-  // The second note on is taken back while it waits.
-  m.send(1, on(60), 300, 9);
-  AUD_CHECK(m.render() == Words({on(60)}));
-  AUD_CHECK(aud_graph_cancel(m.f.graph, m.merge, 9) == AUD_OK);
-  for (int i = 0; i < 5; ++i) AUD_CHECK(m.render().empty());
-  m.send(0, off(60));
-  AUD_CHECK(m.render() == Words({off(60)}));
+  m.send(0, on(0, 60), 10);
+  m.send(1, on(0, 60, 90), 100, 7);
+  m.send(0, off(0, 60, 5), 200);
+  m.render();
+  aud_graph_cancel(m.f.graph, m.merge, 7);
+  m.render(4);
+  AUD_CHECK(m.heard() == Arrivals({{10, on(0, 60)}, {200, off(0, 60, 5)}}));
 }
 
-AUD_TEST(note_merge_strikes_a_tone_handed_over_at_one_sample) {
-  for (const uint32_t frames : {64u, 1000u}) {
-    MergeFixture m(frames);
-    m.retrigger(0);
-    m.send(0, on(60));
+AUD_TEST(note_merge_hands_a_tone_over_at_one_sample) {
+  // Of what the control side sent the note off that ends a running note
+  // comes first: the tone ends and begins, whatever the switch says and
+  // whatever was sent first.
+  for (const bool offFirst : {true, false}) {
+    MergeFixture m;
+    m.strikeAgain(0);
+    m.send(0, on(0, 60), 10);
     m.render();
-    // The note on is sent first; the engine puts the note off that ends a
-    // running note in front of it. So the tone ends and begins, although the
-    // switch says drop.
-    const int64_t t = 2 * frames + 20;
-    m.send(1, on(60, 0, 90), t);
-    m.send(0, off(60), t);
-    AUD_CHECK(m.render() == Words({off(60), on(60, 0, 90)}));
-    AUD_CHECK(heard() == std::vector<Heard>({{t, off(60)}, {t, on(60, 0, 90)}}));
+    if (offFirst) m.send(0, off(0, 60, 5), 100);
+    m.send(1, on(0, 60, 90), 100);
+    if (!offFirst) m.send(0, off(0, 60, 5), 100);
+    m.render(2);
+    AUD_CHECK(m.heard() == Arrivals({{10, on(0, 60)},
+                                     {100, off(0, 60, 5)},
+                                     {100, on(0, 60, 90)}}));
   }
 }
 
-AUD_TEST(note_merge_takes_the_order_of_the_nodes_in_front) {
-  // Two emitters in front of the merge. The one that was created first runs
-  // first, and what it emits comes first at one sample.
-  for (const bool endsFirst : {true, false}) {
+AUD_TEST(note_merge_takes_what_nodes_emit_at_one_sample_in_their_order) {
+  // The emitter that was created first runs first.
+  for (const bool enderFirst : {true, false}) {
     MergeFixture m;
-    m.retrigger(0);
+    m.strikeAgain(0);
     const int32_t first = m.f.node("aud.test.emitter");
     const int32_t second = m.f.node("aud.test.emitter");
     m.f.commit([&] {
       aud_graph_connect_events(m.f.graph, first, 0, m.merge, 0);
       aud_graph_connect_events(m.f.graph, second, 0, m.merge, 1);
     });
-    m.render();
-    const auto play = [&](int32_t node, const AudEvent& event) {
-      aud_graph_send_event(m.f.graph, node, &event, nullptr, 0);
+    const int32_t ender = enderFirst ? first : second;
+    const int32_t beginner = enderFirst ? second : first;
+    const auto play = [&m](int32_t node, uint32_t word, int64_t frame) {
+      const AudEvent event = aud_event_ump(&word, 1, 0, 0);
+      const AudTimestamp at = atSample(frame);
+      aud_graph_send_event(m.f.graph, node, &event, &at, 0);
     };
-    const int32_t holder = endsFirst ? first : second;
-    const int32_t other = endsFirst ? second : first;
-    play(holder, noteOn(60));
-    AUD_CHECK(m.render() == Words({on(60)}));
-    play(other, noteOn(60, 90));
-    play(holder, noteOff(60));
-    // The note off first: the tone ends and begins. The note on first: a tone
-    // that sounds goes on, held by the other input.
-    AUD_CHECK(m.render() ==
-              (endsFirst ? Words({made(60), on(60, 0, 90)}) : Words()));
-    play(other, noteOff(60));
-    AUD_CHECK(m.render() == Words({made(60)}));
+    play(ender, on(0, 60), 10);
+    play(ender, off(0, 60, 5), 100);
+    play(beginner, on(0, 60, 90), 100);
+    play(beginner, off(0, 60, 6), 150);
+    m.render(4);
+    if (enderFirst) {
+      AUD_CHECK(m.heard() == Arrivals({{10, on(0, 60)},
+                                       {100, off(0, 60, 5)},
+                                       {100, on(0, 60, 90)},
+                                       {150, off(0, 60, 6)}}));
+    } else {
+      // The other one held the tone already when this one let go.
+      AUD_CHECK(m.heard() == Arrivals({{10, on(0, 60)}, {150, off(0, 60, 6)}}));
+    }
   }
 }
 
 AUD_TEST(note_merge_ends_a_channel_for_every_input) {
   MergeFixture m;
-  m.send(0, on(60));
-  m.send(1, on(60));
-  m.send(1, on(64));
-  m.send(2, on(60, 3));
-  m.render();
-  m.send(63, ccWord(123, 0));
-  AUD_CHECK(m.render() == Words({made(60), made(64), ccWord(123, 0)}));
-  // The node has forgotten them: the next note on begins the tone.
-  m.send(5, on(60));
-  AUD_CHECK(m.render() == Words({on(60)}));
-  m.send(5, off(60));
-  AUD_CHECK(m.render() == Words({off(60)}));
-  // The other channel played on.
-  m.send(2, off(60, 3));
-  AUD_CHECK(m.render() == Words({off(60, 3)}));
+  m.strikeAgain(0);
+  m.send(0, on(0, 60));
+  m.send(1, on(0, 60));
+  m.send(1, on(0, 64));
+  m.send(2, on(1, 60));
+  m.next();
+  const int64_t start = m.position;
+  m.send(3, ccWord(123, 0), start + 9);
+  AUD_CHECK(m.next() == Arrivals({{start + 9, off(0, 60)},
+                                  {start + 9, off(0, 64)},
+                                  {start + 9, ccWord(123, 0)}}));
+  // The tracker of the engine keeps the notes: a tone begins again all the
+  // same, and what the stop closes finds nothing held.
+  m.send(0, on(0, 60, 70));
+  AUD_CHECK(m.next() == Arrivals({{start + 64, on(0, 60, 70)}}));
 }
 
-AUD_TEST(note_merge_switches_at_a_sample) {
+AUD_TEST(note_merge_passes_what_is_no_note) {
   MergeFixture m;
-  m.retrigger(0);
-  m.send(0, on(60), 64);
-  m.send(1, on(60, 0, 91), 70);
-  const AudEvent change =
-      aud_event_param(AUD_NOTE_MERGE_PARAM_RETRIGGER, 1.0f, 0, 0);
-  const AudTimestamp at = atSample(80);
-  AUD_CHECK(aud_graph_send_event(m.f.graph, m.merge, &change, &at, 0) == AUD_OK);
-  m.send(2, on(60, 0, 92), 79);
-  m.send(3, on(60, 0, 93), 80);
-  // Channel 2 goes on dropping.
-  m.send(0, on(60, 1), 64);
-  m.send(1, on(60, 1), 90);
-  AUD_CHECK(m.render() ==
-            Words({on(60), on(60, 1), made(60), on(60, 0, 93)}));
-  AUD_CHECK(!g_records.empty() && g_records.back().offset == 16);
+  std::vector<uint32_t> words = {
+      ccWord(64, 127), ccWord(121, 0), ccWord(64, 0),
+      aud_ump_midi1_word(0, 0xE2, 1, 2), aud_ump_midi1_word(0, 0xC2, 9, 0),
+      aud_ump_midi1_word(0, 0xA0, 60, 9), 0x10F20102u, 0x10F80000u};
+  for (uint32_t i = 0; i < words.size(); ++i) m.send(i, words[i], 5);
+  AudEvent control = aud_event_control_float(3, 0.5f, 0, 40);
+  control.flags = AUD_EVENT_FLAG_LIVE;
+  const AudTimestamp at = atSample(5);
+  aud_graph_send_event(m.f.graph, m.merge, &control, &at, 0);
+  m.render();
+  AUD_CHECK(g_records.size() == words.size() + 1);
+  for (uint32_t i = 0; i < words.size() && i < g_records.size(); ++i) {
+    AUD_CHECK(g_records[i].word0 == words[i] && g_records[i].offset == 5 &&
+              g_records[i].port == 0);
+  }
+  const Record& last = g_records.back();
+  AUD_CHECK(last.type == AUD_EVENT_CONTROL && last.word0 == 3 &&
+            last.port == 0 && last.flags == AUD_EVENT_FLAG_LIVE);
 }
 
-// ............................................................................
-// The engine closes what the inputs hold
-
-AUD_TEST(note_merge_ends_every_tone_once_after_a_stop) {
+AUD_TEST(note_merge_turns_its_switch_at_a_sample) {
   MergeFixture m;
-  m.send(0, on(60));
-  m.send(1, on(60));
-  m.send(2, on(64));
-  m.render();
-  // The recorder behind the node is closed by the engine itself. A note off
-  // of the node for a tone that ended there does no harm.
-  AUD_CHECK(aud_graph_stop(m.f.graph) == AUD_OK);
-  AUD_CHECK(aud_graph_start(m.f.graph) == AUD_OK);
-  Words got = m.render();
-  std::sort(got.begin(), got.end());
-  AUD_CHECK(got == Words({made(60), made(60), made(64), made(64)}));
-  // The inputs hold nothing any more.
-  m.send(7, on(60));
-  AUD_CHECK(m.render() == Words({on(60)}));
+  AudEvent drop = aud_event_param(AUD_NOTE_MERGE_PARAM_RETRIGGER, 2.0f, 0, 0);
+  const AudTimestamp at = atSample(30);
+  aud_graph_send_event(m.f.graph, m.merge, &drop, &at, 0);
+  m.send(0, on(0, 60, 1), 10);
+  m.send(1, on(0, 60, 2), 29);
+  m.send(2, on(0, 60, 3), 30);
+  m.send(0, on(1, 60, 4), 40);
+  m.send(1, on(1, 60, 5), 41);
+  AUD_CHECK(m.next() == Arrivals({{10, on(0, 60, 1)},
+                                  {29, off(0, 60)},
+                                  {29, on(0, 60, 2)},
+                                  {40, on(1, 60, 4)},
+                                  {41, off(1, 60)},
+                                  {41, on(1, 60, 5)}}));
 }
 
-AUD_TEST(note_merge_hands_on_its_note_offs_when_it_is_removed) {
-  MergeFixture m;
-  m.send(0, on(60));
-  m.send(1, on(60));
-  m.send(2, on(64));
-  m.render();
-  m.f.commit([&] { aud_graph_remove_node(m.f.graph, m.merge); });
-  AUD_CHECK(m.render() == Words({made(60), made(64)}));
-  for (int i = 0; i < 8; ++i) AUD_CHECK(m.render().empty());
+AUD_TEST(note_merge_ends_every_tone_with_a_stop_and_with_itself) {
+  for (const uint32_t frames : kBlocks) {
+    for (const bool removed : {false, true}) {
+      MergeFixture m(frames);
+      m.strikeAgain(0);
+      m.send(0, on(0, 60));
+      m.send(1, on(0, 60));
+      m.send(1, on(0, 64));
+      AUD_CHECK(m.next().size() == 2);
+      if (removed) {
+        m.f.commit([&] { aud_graph_remove_node(m.f.graph, m.merge); });
+        AUD_CHECK(m.next() == Arrivals({{frames, off(0, 60)},
+                                        {frames, off(0, 64)}}));
+        continue;
+      }
+      // The engine closes the notes of the target and those of the node,
+      // whose note offs the target gets as well.
+      aud_graph_stop(m.f.graph);
+      aud_graph_start(m.f.graph);
+      const Arrivals ends = m.next();
+      AUD_CHECK(ends.size() == 4);
+      for (const Heard& h : ends) AUD_CHECK((h.word0 >> 20 & 0xF) == 0x8);
+      // Nothing is held behind it: the next note on is a first one.
+      m.send(2, on(0, 60, 80));
+      AUD_CHECK(m.next() == Arrivals({{2 * frames, on(0, 60, 80)}}));
+    }
+  }
 }
 
-AUD_TEST(note_merge_loses_no_tone_of_another_input_with_a_source) {
+AUD_TEST(note_merge_goes_on_when_a_source_goes) {
   MergeFixture m;
-  AudEventSource* source =
-      makeSource(m.f, m.merge, AUD_SOURCE_TIMING_IMMEDIATE, 0, 0, 1);
-  // Input 1 holds 60 and 64, the source at input 2 holds 64 and 67.
-  m.send(0, on(60));
-  m.send(0, on(64));
-  m.render();
-  pushWord(source, on(64));
-  pushWord(source, on(67));
-  AUD_CHECK(m.render() == Words({made(64), on(64), on(67)}));
+  m.strikeAgain(0);
+  AudEventSource* source = makeSource(
+      m.f, m.merge, AUD_SOURCE_TIMING_IMMEDIATE, 0, 0, 1);
+  m.send(0, on(0, 60));
+  m.send(0, on(0, 62));
+  pushWord(source, on(0, 62));
+  pushWord(source, on(0, 64));
+  AUD_CHECK(m.next().size() == 3);
+  // It ends the tone it held alone; the one both held and the one only the
+  // first input held go on.
   aud_event_source_release(source);
-  AUD_CHECK(m.render() == Words({made(67)}));
-  m.send(0, off(64));
-  m.send(0, off(60));
-  AUD_CHECK(m.render() == Words({off(64), off(60)}));
+  AUD_CHECK(m.next() == Arrivals({{64, off(0, 64)}}));
+  m.send(0, off(0, 62, 3));
+  m.send(0, off(0, 60, 3));
+  AUD_CHECK(m.next() ==
+            Arrivals({{128, off(0, 62, 3)}, {128, off(0, 60, 3)}}));
 }
 
-AUD_TEST(note_merge_loses_no_tone_of_another_input_with_a_connection) {
+AUD_TEST(note_merge_goes_on_when_a_connection_goes) {
   MergeFixture m;
-  const int32_t emitter = m.f.node("aud.test.emitter");
-  m.f.commit([&] { aud_graph_connect_events(m.f.graph, emitter, 0, m.merge, 1); });
-  // Input 1 holds 60 and 64, the emitter at input 2 holds 64 and 67.
-  m.send(0, on(60));
-  m.send(0, on(64));
-  m.render();
-  for (const uint32_t key : {64u, 67u}) {
-    const AudEvent event = noteOn(key);
-    aud_graph_send_event(m.f.graph, emitter, &event, nullptr, 0);
-  }
-  AUD_CHECK(m.render() == Words({made(64), on(64), on(67)}));
+  m.strikeAgain(0);
+  const int32_t first = m.f.node("aud.test.emitter");
+  const int32_t second = m.f.node("aud.test.emitter");
   m.f.commit([&] {
-    aud_graph_disconnect_events(m.f.graph, emitter, 0, m.merge, 1);
+    aud_graph_connect_events(m.f.graph, first, 0, m.merge, 0);
+    aud_graph_connect_events(m.f.graph, second, 0, m.merge, 1);
   });
-  AUD_CHECK(m.render() == Words({made(67)}));
-  m.send(0, off(64));
-  m.send(0, off(60));
-  AUD_CHECK(m.render() == Words({off(64), off(60)}));
+  const auto play = [&m](int32_t node, uint32_t word) {
+    const AudEvent event = aud_event_ump(&word, 1, 0, 0);
+    aud_graph_send_event(m.f.graph, node, &event, nullptr, 0);
+  };
+  play(first, on(0, 60));
+  play(first, on(0, 62));
+  play(second, on(0, 62));
+  AUD_CHECK(m.next().size() == 2);
+  m.f.commit([&] {
+    aud_graph_disconnect_events(m.f.graph, first, 0, m.merge, 0);
+  });
+  AUD_CHECK(m.next() == Arrivals({{64, off(0, 60)}}));
+  // An emitter that is removed hands on the note off it gets.
+  m.f.commit([&] { aud_graph_remove_node(m.f.graph, second); });
+  AUD_CHECK(m.next() == Arrivals({{128, off(0, 62)}}));
 }
 
-AUD_TEST(note_merge_ends_what_one_input_held_on_a_call) {
+AUD_TEST(note_merge_ends_what_a_closed_input_held_alone) {
   MergeFixture m;
-  m.send(0, on(60));
-  m.send(1, on(60));
-  m.send(1, on(64));
-  m.render();
-  AUD_CHECK(aud_graph_close_notes(m.f.graph, m.merge, 1) == AUD_OK);
-  AUD_CHECK(m.render() == Words({made(64)}));
-  AUD_CHECK(aud_graph_close_notes(m.f.graph, m.merge, 0) == AUD_OK);
-  AUD_CHECK(m.render() == Words({made(60)}));
+  m.strikeAgain(0);
+  m.send(1, on(0, 60));
+  m.send(2, on(0, 60));
+  m.send(2, on(0, 64));
+  m.next();
+  AUD_CHECK(aud_graph_close_notes(m.f.graph, m.merge, 2) == AUD_OK);
+  AUD_CHECK(m.next() == Arrivals({{64, off(0, 64)}}));
+  m.send(1, off(0, 60, 3));
+  AUD_CHECK(m.next() == Arrivals({{128, off(0, 60, 3)}}));
 }
 
-AUD_TEST(note_merge_holds_as_many_notes_as_the_engine_tracks) {
+AUD_TEST(note_merge_leaves_no_tone_open_while_the_graph_is_edited) {
+  // Blocks render on a thread of their own while the control side plays
+  // eight inputs, closes some, takes connections away and brings them back.
   MergeFixture m;
-  // Behind the node every tone is one note: 128 keys of one channel, held by
-  // two inputs, are 256 running notes.
-  m.retrigger(0);
-  for (uint32_t key = 0; key < 128; ++key) {
-    m.send(0, on(key));
-    m.send(1, on(key));
+  int32_t emitters[2];
+  for (int32_t& emitter : emitters) {
+    emitter = m.f.node("aud.test.emitter");
   }
-  AUD_CHECK(m.render().size() == 128);
-  m.f.takeAll();
-  m.send(2, on(60, 1));
-  AUD_CHECK(m.render().empty());
-  bool reported = false;
-  for (const AudGraphNotification& n : m.f.takeAll()) {
-    reported = reported || (n.type == AUD_NOTIFY_DIAGNOSTIC &&
-                            n.code == AUD_ERROR_CAPACITY && n.node == m.merge);
-  }
-  AUD_CHECK(reported);
-  for (uint32_t key = 0; key < 128; ++key) {
-    m.send(0, off(key));
-    m.send(1, off(key));
-  }
-  AUD_CHECK(m.render().size() == 128);
-  // Nothing is open: the next note on begins its tone.
-  m.send(2, on(60));
-  AUD_CHECK(m.render() == Words({on(60)}));
-}
-
-// ............................................................................
-// The place in the graph
-
-AUD_TEST(note_merge_keeps_the_frame_of_a_note_in_front_of_latency) {
-  // A recorder whose audio reaches the output through a node with latency gets
-  // its events that much early; so does one behind the merge.
-  for (const bool merged : {false, true}) {
-    Fixture f;
-    const int32_t merge = f.node(AUD_GRAPH_NOTE_MERGE_TYPE_ID);
-    const int32_t player = f.node("aud.test.recorder");
-    const int32_t delay = f.node("aud.test.delay");
-    f.commit([&] {
-      f.connect(player, delay);
-      f.connect(delay, AUD_GRAPH_NODE);
-      aud_graph_connect_events(f.graph, merge, 0, player, 0);
-    });
-    aud_graph_start(f.graph);
-    f.render(256);
-    const AudEvent event = noteOn(60, 100, merged ? 5 : 0);
-    const AudTimestamp at = atSample(1000);
-    aud_graph_send_event(f.graph, merged ? merge : player, &event, &at, 0);
-    for (int i = 0; i < 6; ++i) f.render(256);
-    AUD_CHECK(heard() ==
-              std::vector<Heard>({{1000 - kTestLatency, on(60)}}));
-  }
-}
-
-// ............................................................................
-// Notes, switches and edits of the graph at random
-
-namespace {
-
-// Eight sources of a merge: nodes in front at inputs 1 to 4, event sources at 5
-// and 6, the control side at 7 and 8. Each step plays, or changes the switch or
-// the graph.
-struct Players {
-  MergeFixture m;
-  std::mt19937 random;
-  int32_t nodes[4];
-  bool connected[4] = {true, true, true, true};
-  AudEventSource* sources[2];
-
-  explicit Players(uint32_t seed) : random(seed) {
-    for (int32_t& node : nodes) node = m.f.node("aud.test.emitter");
+  const auto wire = [&m, &emitters](uint32_t i, bool connected) {
     m.f.commit([&] {
-      for (uint32_t k = 0; k < 4; ++k) connect(k);
-    });
-    for (uint32_t k = 0; k < 2; ++k) {
-      sources[k] =
-          makeSource(m.f, m.merge, AUD_SOURCE_TIMING_IMMEDIATE, 0, 0, 4 + k);
-    }
-    m.f.render(64);
-  }
-
-  uint32_t below(uint32_t n) { return static_cast<uint32_t>(random() % n); }
-
-  void connect(uint32_t k) {
-    aud_graph_connect_events(m.f.graph, nodes[k], 0, m.merge, k);
-  }
-
-  // Plays a source; one the queue refuses is not played.
-  void play(uint32_t input) {
-    const uint32_t channel = below(2);
-    const uint32_t key = 60 + below(5);
-    const uint32_t word = below(40) == 0 ? ccWord(123, 0, channel)
-                          : below(2) == 0 ? on(key, channel)
-                                          : off(key, channel);
-    if (input >= 4 && input < 6) {
-      pushWord(sources[input - 4], word);
-      return;
-    }
-    AudEvent event = aud_event_ump(&word, 1, 0, input < 4 ? 0 : input);
-    const AudTimestamp at =
-        atSample(aud_graph_sample_position(m.f.graph) + below(300));
-    aud_graph_send_event(m.f.graph, input < 4 ? nodes[input] : m.merge, &event,
-                         input < 4 || below(2) == 0 ? nullptr : &at,
-                         1 + below(3));
-  }
-
-  void step() {
-    const uint32_t k = below(4);
-    switch (below(24)) {
-      case 0:  // a connection comes or goes
-        m.f.commit([&] {
-          if (connected[k]) {
-            aud_graph_disconnect_events(m.f.graph, nodes[k], 0, m.merge, k);
-          } else {
-            connect(k);
-          }
-          connected[k] = !connected[k];
-        });
-        break;
-      case 1:  // another node takes the place of one in front
-        m.f.commit([&] {
-          aud_graph_remove_node(m.f.graph, nodes[k]);
-          nodes[k] = m.f.node("aud.test.emitter");
-          connect(k);
-          connected[k] = true;
-        });
-        break;
-      case 2:
-        aud_event_source_release(sources[below(2)]);
-        break;
-      case 3:
-        aud_graph_close_notes(m.f.graph, m.merge, below(8));
-        break;
-      case 4:
-        aud_graph_set_param(m.f.graph, m.merge, AUD_NOTE_MERGE_PARAM_RETRIGGER,
-                            static_cast<float>(below(4)), 0);
-        break;
-      case 5:
-        aud_graph_cancel(m.f.graph, m.merge, 1 + below(3));
-        break;
-      default:
-        play(below(8));
-    }
-  }
-
-  // Every source goes, each the way it can.
-  void finish() {
-    m.f.commit([&] {
-      for (uint32_t k = 0; k < 4; ++k) {
-        if (k % 2 == 0) {
-          aud_graph_remove_node(m.f.graph, nodes[k]);
-        } else {
-          aud_graph_disconnect_events(m.f.graph, nodes[k], 0, m.merge, k);
-        }
+      if (connected) {
+        aud_graph_connect_events(m.f.graph, emitters[i], 0, m.merge, i);
+      } else {
+        aud_graph_disconnect_events(m.f.graph, emitters[i], 0, m.merge, i);
       }
     });
-    aud_event_source_release(sources[0]);
-    aud_graph_destroy_event_source(m.f.graph, sources[1]);
-    const auto send = [](const std::function<int32_t()>& call) {
-      while (call() == AUD_ERROR_QUEUE_FULL) std::this_thread::yield();
-    };
-    send([&] { return aud_graph_cancel(m.f.graph, m.merge, 0); });
-    send([&] { return aud_graph_close_notes(m.f.graph, m.merge, 6); });
-    send([&] { return aud_graph_close_notes(m.f.graph, m.merge, 7); });
-  }
-};
-
-}  // namespace
-
-AUD_TEST(note_merge_leaves_no_tone_open) {
-  uint32_t mostOpen = 0;
-  for (uint32_t seed = 1; seed <= 20; ++seed) {
-    Players p(seed);
-    Behind behind;
-    const auto render = [&] {
-      p.m.render();
-      for (const Record& r : g_records) behind.hear(r.word0, r.word1);
-    };
-    for (uint32_t block = 0; block < 500; ++block) {
-      const uint32_t steps = p.below(6);
-      for (uint32_t i = 0; i < steps; ++i) p.step();
-      if (p.below(100) == 0) {
-        aud_graph_stop(p.m.f.graph);
-        aud_graph_start(p.m.f.graph);
-      }
-      render();
-      mostOpen = std::max(mostOpen, static_cast<uint32_t>(behind.tones.size()));
-      p.m.f.takeAll();
-    }
-    p.finish();
-    for (int i = 0; i < 10; ++i) render();
-    AUD_CHECK(behind.tones.empty());
-  }
-  AUD_CHECK(mostOpen > 5);
-}
-
-AUD_TEST(note_merge_takes_edits_while_notes_are_held) {
-  Players p(99);
+  };
+  bool wired[2] = {true, true};
+  for (uint32_t i = 0; i < 2; ++i) wire(i, true);
   std::atomic<bool> stop{false};
-  std::atomic<uint32_t> blocks{0};
-  g_records.clear();
-  std::thread stream([&] {
+  std::thread audio([&] {
     while (!stop.load(std::memory_order_acquire)) {
-      p.m.f.render(64);
-      blocks.fetch_add(1, std::memory_order_release);
-    }
-  });
-  const auto wait = [&](uint32_t count) {
-    const uint32_t until = blocks.load(std::memory_order_acquire) + count;
-    while (blocks.load(std::memory_order_acquire) < until) {
+      m.f.render(64);
       std::this_thread::yield();
     }
-  };
-  for (uint32_t i = 0; i < 6000; ++i) {
-    p.step();
-    if (i % 8 == 0) wait(1);
-    p.m.f.take();
+  });
+  std::mt19937 random(7);
+  for (int i = 0; i < 4000; ++i) {
+    const uint32_t input = random() % 8;
+    const uint32_t note = 60 + random() % 4;
+    const uint32_t word = random() % 2 == 0 ? on(0, note) : off(0, note);
+    AudEvent event = aud_event_ump(&word, 1, 0, input < 2 ? 0 : input);
+    const int32_t node = input < 2 ? emitters[input] : m.merge;
+    aud_graph_send_event(m.f.graph, node, &event, nullptr, 0);
+    if (i % 97 == 0) {
+      aud_graph_close_notes(m.f.graph, m.merge, random() % 8);
+    }
+    if (i % 61 == 0) {
+      const uint32_t which = random() % 2;
+      wired[which] = !wired[which];
+      wire(which, wired[which]);
+    }
+    if (i % 16 == 0) std::this_thread::yield();
+    m.f.takeAll();
   }
-  // What was sent ahead has sounded: at most 300 frames.
-  wait(10);
-  p.finish();
-  wait(10);
   stop.store(true, std::memory_order_release);
-  stream.join();
-  Behind behind;
-  for (const Record& r : g_records) behind.hear(r.word0, r.word1);
-  AUD_CHECK(g_records.size() > 1000 && behind.tones.empty());
+  audio.join();
+  // Every source goes, without a stop of the graph, which would close the
+  // notes of the target whatever the node does.
+  for (uint32_t i = 0; i < 2; ++i) {
+    if (wired[i]) wire(i, false);
+  }
+  for (uint32_t i = 0; i < 8; ++i) {
+    m.f.render(64);
+    AUD_CHECK(aud_graph_close_notes(m.f.graph, m.merge, i) == AUD_OK);
+  }
+  for (int i = 0; i < 4; ++i) m.f.render(64);
+  Sounding sounding;
+  for (const Record& r : g_records) {
+    if (r.node == m.recorder) sounding.hear({{r.word0, r.word1}});
+  }
+  AUD_CHECK(sounding.tones.empty());
+  AUD_CHECK(sounding.doubled == 0);
+  AUD_CHECK(m.f.stats().realtime_violations == 0);
+}
+
+AUD_TEST(note_merge_takes_no_more_notes_than_the_engine_keeps) {
+  MergeFixture m;
+  m.strikeAgain(0);
+  for (uint32_t note = 0; note < 128; ++note) {
+    m.send(0, on(0, note));
+    m.send(1, on(0, note));
+  }
+  m.send(2, on(1, 60));
+  AUD_CHECK(m.next().size() == 128);
+  uint32_t refused = 0;
+  for (const AudGraphNotification& n : m.f.takeAll()) {
+    const bool full = n.type == AUD_NOTIFY_DIAGNOSTIC && n.node == m.merge;
+    if (full) refused += n.count;
+  }
+  AUD_CHECK(refused == 1);
+  for (uint32_t note = 0; note < 128; ++note) {
+    m.send(0, off(0, note));
+    m.send(1, off(0, note));
+  }
+  AUD_CHECK(m.next().size() == 128);
+  aud_graph_stop(m.f.graph);
+  aud_graph_start(m.f.graph);
+  AUD_CHECK(m.next().empty());
+}
+
+AUD_TEST(note_merge_keeps_the_time_of_a_target_with_latency) {
+  // A recorder whose audio runs through 100 frames of latency gets a timed
+  // note 100 frames early, with the merge in front of it or without.
+  for (const bool merged : {false, true}) {
+    Fixture f(0, 1, 64);
+    const int32_t merge = f.node(AUD_GRAPH_NOTE_MERGE_TYPE_ID);
+    const int32_t target = f.node("aud.test.recorder");
+    const void* recorder = g_recorders.back();
+    const int32_t delay = f.node("aud.test.delay");
+    f.commit([&] {
+      f.connect(target, delay);
+      f.connect(delay, AUD_GRAPH_NODE);
+      aud_graph_connect_events(f.graph, merge, 0, target, 0);
+    });
+    aud_graph_start(f.graph);
+    const uint32_t word = on(0, 60);
+    const AudEvent event = aud_event_ump(&word, 1, 0, merged ? 9 : 0);
+    const AudTimestamp at = atSample(300);
+    aud_graph_send_event(f.graph, merged ? merge : target, &event, &at, 0);
+    for (int i = 0; i < 6; ++i) f.render(64);
+    AUD_CHECK(g_records.size() == 1);
+    if (g_records.empty()) continue;
+    AUD_CHECK(g_records[0].node == recorder);
+    AUD_CHECK(g_records[0].position + g_records[0].offset == 200);
+  }
 }

@@ -727,9 +727,10 @@ AUD_TEST(retiring_emitters_keep_their_routes_to_living_nodes) {
   AUD_CHECK(g_records.size() == 1);  // the recorder's own closing only
 }
 
-AUD_TEST(a_retiring_emitter_runs_before_a_node_that_is_older) {
-  // Among nodes without an order the older one runs first. The route of the
-  // emitter still orders it before its target, which was created first.
+AUD_TEST(a_retiring_emitter_runs_before_the_nodes_it_plays) {
+  // The emitter is younger than its target: without a connection of the
+  // topology between them the older node would run first, and the note off
+  // the emitter hands on would be lost.
   Fixture f;
   const int32_t recorder = f.node("aud.test.recorder");
   const int32_t emitter = f.node("aud.test.emitter");
@@ -743,36 +744,42 @@ AUD_TEST(a_retiring_emitter_runs_before_a_node_that_is_older) {
   f.render(256);
   f.commit([&] { aud_graph_remove_node(f.graph, emitter); });
   f.render(256);
-  AUD_CHECK(g_records.size() == 2 && isNoteOff(g_records[1]));
+  AUD_CHECK(g_records.size() == 2 && isNoteOff(g_records.back()));
 }
 
-AUD_TEST(a_retiring_emitter_refuses_no_connection_of_the_nodes_that_stay) {
-  // A node with an audio input and an event output: `source` feeds it, and it
-  // plays `target`.
-  AudNodeDescriptor listener = kEmitterDescriptor;
-  listener.type_id = "aud.test.listener";
-  listener.num_input_buses = 1;
-  listener.input_buses = kMonoIn;
+AUD_TEST(a_route_of_a_retiring_emitter_refuses_no_connection) {
+  // `through` feeds the emitter with audio, which fades out for a while after
+  // the emitter was removed. A new connection from the target of the emitter
+  // to `through` closes a circle with it. The transaction is taken all the
+  // same; the route is lost, and the note that came over it ends.
   Fixture f;
-  const AudHostApi* host = aud_graph_host_api(f.graph);
-  AUD_CHECK(host->register_node_type(host->host, &listener) == AUD_OK);
-  const int32_t source = f.node("aud.test.delay");
-  const int32_t between = f.node("aud.test.listener");
-  const int32_t target = f.node("aud.test.recorder");
+  const int32_t through = f.node("aud.test.listener");
+  const int32_t emitter = f.node("aud.test.listener");
+  const int32_t target = f.node("aud.test.listener");
   f.commit([&] {
-    f.connect(source, between);
-    aud_graph_connect_events(f.graph, between, 0, target, 0);
+    f.connect(through, emitter);
     f.connect(target, AUD_GRAPH_NODE);
+    aud_graph_connect_events(f.graph, emitter, 0, target, 0);
   });
   aud_graph_start(f.graph);
-  f.render(256);
-  // Without the node between them the target may feed the source, although
-  // both its connections still fade.
-  AUD_CHECK(f.commit([&] {
-    aud_graph_remove_node(f.graph, between);
-    f.connect(target, source);
-  }) > 0);
-  for (int i = 0; i < 4; ++i) AUD_CHECK(f.render(256) == AUD_OK);
+  const int32_t recorder = f.node("aud.test.recorder");
+  f.commit([&] {
+    aud_graph_connect_events(f.graph, target, 0, recorder, 0);
+    f.connect(recorder, AUD_GRAPH_NODE);
+  });
+  const AudEvent on = noteOn(60);
+  aud_graph_send_event(f.graph, emitter, &on, nullptr, 0);
+  f.render(64);
+  AUD_CHECK(g_records.size() == 1);
+  AUD_CHECK(f.commit([&] { aud_graph_remove_node(f.graph, emitter); }) > 0);
+  AUD_CHECK(f.commit([&] { f.connect(target, through); }) > 0);
+  AUD_CHECK(f.render(64) == AUD_OK);
+  AUD_CHECK(g_records.size() == 2 && isNoteOff(g_records.back()));
+  // It ends once, and a note of somebody else at that input stays.
+  aud_graph_send_event(f.graph, target, &on, nullptr, 0);
+  f.commit([] {});
+  for (int i = 0; i < 8; ++i) f.render(64);
+  AUD_CHECK(g_records.size() == 3);
 }
 
 AUD_TEST(a_route_the_transaction_disconnected_does_not_survive_the_emitter) {
@@ -792,8 +799,8 @@ AUD_TEST(a_route_the_transaction_disconnected_does_not_survive_the_emitter) {
   f.takeAll();
   // The transaction disconnects the emitter from the recorder and removes
   // it: only the route its removal dropped - to the graph's event input -
-  // stays while it closes its notes; the recorder gets nothing from it, only
-  // the one note off with which the engine ends what came over the route.
+  // stays while it closes its notes; the recorder gets nothing over the
+  // other one, the engine closes its note.
   f.commit([&] {
     AUD_CHECK(aud_graph_disconnect_events(f.graph, emitter, 0, recorder, 0) == AUD_OK);
     aud_graph_remove_node(f.graph, emitter);

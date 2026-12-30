@@ -101,11 +101,12 @@ enum class CommandKind : uint32_t {
 };
 
 // A command of the event queue: an event with its time, a cancellation, the
-// closing of the event input `event.port` names, or a transport request.
+// closing of the notes at the input `event.port`, or a transport request.
 struct Command {
   CommandKind kind = CommandKind::event;
   NodeInstance* instance = nullptr;  // resolved on the control thread
-  uint32_t id = 0;
+  uint32_t id = 0;      // of a cancellation the first id
+  uint32_t lastId = 0;  // of a cancellation
   uint64_t sequence = 0;
   AudEvent event{};
   AudTimestamp at{};
@@ -125,38 +126,45 @@ struct ParamCommand {
 // ............................................................................
 // Running notes (interop-002): the engine closes every note it delivered.
 
+// The kind of MIDI in the top bits of a key says how its note off is written;
+// it makes no other note: what begins in MIDI 2.0 may end in MIDI 1.0.
 struct NoteTracker {
   static constexpr uint32_t kCapacity = 256;
   uint32_t count = 0;
   // type << 28 | group << 24 | channel << 16 | note << 8 | port
   uint32_t notes[kCapacity];
 
-  // Tracks a note on; false when full.
+  // Tracks a note on, of the kind of the last one; false when full.
   bool add(uint32_t key) {
-    for (uint32_t i = 0; i < count; ++i) {
-      if (notes[i] == key) return true;
-    }
-    if (count == kCapacity) return false;
-    notes[count++] = key;
+    const uint32_t place = placeOf(key);
+    if (place == kCapacity) return false;
+    if (place == count) count += 1;
+    notes[place] = key;
     return true;
   }
 
   // Whether a note sounds.
-  bool contains(uint32_t key) const {
-    for (uint32_t i = 0; i < count; ++i) {
-      if (notes[i] == key) return true;
-    }
-    return false;
-  }
+  bool contains(uint32_t key) const { return placeOf(key) < count; }
 
   // Forgets a note.
   void remove(uint32_t key) {
-    for (uint32_t i = 0; i < count; ++i) {
-      if (notes[i] != key) continue;
-      notes[i] = notes[count - 1];
-      count -= 1;
-      return;
-    }
+    const uint32_t place = placeOf(key);
+    if (place >= count) return;
+    notes[place] = notes[count - 1];
+    count -= 1;
+  }
+
+  // Whether two keys name one note: it is the same in both kinds of MIDI.
+  static bool isSame(uint32_t a, uint32_t b) {
+    return ((a ^ b) & 0x0FFFFFFFu) == 0;
+  }
+
+ private:
+  // The place of a note, or the first free one.
+  uint32_t placeOf(uint32_t key) const {
+    uint32_t place = 0;
+    while (place < count && !isSame(notes[place], key)) ++place;
+    return place;
   }
 };
 
@@ -191,10 +199,10 @@ struct Scheduler {
   uint32_t top(uint32_t domain) const;
   void pop(uint32_t domain);
   void release(uint32_t index);
-  // Removes events: those of `instance` (or all when NULL) with `id` (or
-  // all when 0); `removed` sees each of them before its place is freed.
+  // Removes events: those of `instance` (or all when NULL) with an id from
+  // `first` to `last`; `removed` sees each of them before its place is freed.
   // Returns the number removed.
-  uint32_t cancel(const NodeInstance* instance, uint32_t id,
+  uint32_t cancel(const NodeInstance* instance, uint32_t first, uint32_t last,
                   void (*removed)(void* user, const AudEvent& event),
                   void* user);
 
@@ -356,14 +364,6 @@ struct EventEdgeId {
   }
 };
 
-// An event connection a transaction removed itself - not with one of its
-// nodes -, until the realtime thread runs a program without it: its target
-// still sounds the notes that came over it.
-struct RemovedEventEdge {
-  EventEdgeId id;
-  uint32_t revision = 0;  // of the first program without it
-};
-
 // An audio connection with its state (graph-003): shared by every program
 // that contains it, so fades and alignment delays survive a recompile.
 struct Edge {
@@ -384,6 +384,16 @@ struct Edge {
   // Realtime thread writes, control thread reads.
   std::atomic<bool> inactive{false};
 };
+
+// An event connection that went while its target stays: the engine closes the
+// notes the target got at that input.
+struct DisconnectedInput {
+  EventEdgeId id;         // `from` is kEmitterGone once no node has it any more
+  uint32_t revision = 0;  // of the program that brings it
+};
+
+// The emitter of a removed connection that can not be made again.
+constexpr int32_t kEmitterGone = -1;
 
 // The topology the control thread edits.
 struct Topology {
@@ -437,11 +447,11 @@ struct EventRoute {
   uint32_t toPort = 0;
 };
 
-// An event input whose connection went: the adoption closes its notes.
-struct ClosedInput {
-  NodeInstance* instance = nullptr;
+// A DisconnectedInput inside a program.
+struct ClosingInput {
+  uint32_t node = 0;  // program node index
   uint32_t port = 0;
-  uint32_t revision = 0;  // of the first program without the connection
+  uint32_t revision = 0;
 };
 
 // A node inside a program.
@@ -478,7 +488,12 @@ struct Program {
   std::vector<Edge*> fadeOut;  // retiring edges
   std::vector<NodeInstance*> retire;  // instances newly retired
   std::vector<EventRoute> routes;     // sorted by (fromNode, fromPort)
-  std::vector<ClosedInput> closedInputs;
+  // The inputs that lost a connection with this program or with an earlier
+  // one the realtime thread may not have adopted.
+  std::vector<ClosingInput> closing;
+  // The routes of retiring emitters that found no place in the order; control
+  // thread.
+  std::vector<EventEdgeId> lostRoutes;
   // The block events one event of the graph's event output becomes.
   uint32_t graphFanout = 0;
 };
@@ -625,10 +640,6 @@ struct AudGraph {
   // retiring node keeps them until it is done, so that the note offs it
   // forwards while it closes its notes arrive (ticket 26).
   std::vector<aud::EventEdgeId> zombieEventEdges;
-  // The event connections transactions removed which the realtime thread may
-  // still run: each program names their inputs, so that one it never sees
-  // loses none.
-  std::vector<aud::RemovedEventEdge> removedEventEdges;
   aud::Topology topology;
   aud::Topology working;
   std::vector<int32_t> workingRemoved;
@@ -636,6 +647,10 @@ struct AudGraph {
   // only these become routes of a retiring emitter, one the transaction
   // disconnected itself does not (ticket 26).
   std::vector<aud::EventEdgeId> workingDroppedEvents;
+  // The connections that went, until the program that brought them is adopted
+  // - a pending program another one replaces takes none along - or until they
+  // are made again before that.
+  std::vector<aud::DisconnectedInput> disconnected;
   bool transactionOpen = false;
   uint32_t nextRevision = 1;
   uint32_t outputLatency = 0;
@@ -647,6 +662,8 @@ struct AudGraph {
   std::atomic<aud::Program*> retired[aud::kRetiredPrograms]{};
   aud::Program* current = nullptr;  // realtime thread
   std::atomic<uint32_t> adoptedRevision{0};
+  // The program whose closing inputs are closed, realtime thread.
+  uint32_t closedRevision = 0;
 
   // Queues.
   std::unique_ptr<AudSpscQueue<aud::Command>> commands;

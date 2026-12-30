@@ -82,6 +82,10 @@ class AudRemoteGraph implements AudGraphClient {
   // not name them with its document.
   bool _hasTemporary = false;
 
+  // Whether the instance plays every event input of a node, at a time, and
+  // takes events back; one of an older version does not say so.
+  bool _playsInputs = false;
+
   // What the instance confirmed last, and what it will be with the edits that
   // are under way and those that wait for the next transaction.
   _Copy _confirmed = _Copy();
@@ -351,8 +355,7 @@ class AudRemoteGraph implements AudGraphClient {
   }) {
     _checkOpen();
     final what = 'send ${message.address} to ${node.name}';
-    if (!_live.nodes.containsKey(node.handle)) _fail(AUD_ERROR_NOT_FOUND, what);
-    if (_isWaiting(node)) _fail(AUD_ERROR_STATE, what);
+    _checkThere(node, what);
     if (!node.descriptor.capabilities.messages) {
       _fail(AUD_ERROR_UNSUPPORTED, what);
     }
@@ -368,23 +371,76 @@ class AudRemoteGraph implements AudGraphClient {
   }
 
   // ...........................................................................
-  /// Plays the MIDI 1.0 channel voice message [bytes] on [node] alone, in the
-  /// next block. The instance ends the notes that are held when the link
-  /// closes.
-  void sendMidi(AudNode node, List<int> bytes) {
-    _checkOpen();
+  /// Whether the instance plays each event input of a node ([sendMidi] with a
+  /// port, a time or an id) and knows [cancel] and [closeNotes]. One of an
+  /// older version plays the first input in the next block only.
+  bool get playsInputs => _playsInputs;
+
+  /// Plays the MIDI 1.0 channel voice message [bytes] on the event input [port]
+  /// of [node] alone, at [at], in the next block by default. An [id], from 1 to
+  /// 16777215, lets [cancel] take it back while it waits.
+  ///
+  /// When the link closes, the instance ends the notes that are held, each at
+  /// its input, and what was sent ahead does not sound. Throws an
+  /// [AudGraphException] with `AUD_ERROR_UNSUPPORTED` for a port above the
+  /// first, a time or an id when the instance does not know them, see
+  /// [playsInputs].
+  void sendMidi(
+    AudNode node,
+    List<int> bytes, {
+    int port = 0,
+    AudTimestamp at = const AudTimestamp.immediate(),
+    int id = 0,
+  }) {
     final what = 'play ${node.name}';
-    if (!_live.nodes.containsKey(node.handle)) _fail(AUD_ERROR_NOT_FOUND, what);
-    if (_isWaiting(node)) _fail(AUD_ERROR_STATE, what);
-    if (node.descriptor.eventInputs.isEmpty) {
-      _fail(AUD_ERROR_UNSUPPORTED, what);
-    }
+    _checkInput(node, port, what);
     if (!isChannelVoice(bytes)) _fail(AUD_ERROR_INVALID_ARGUMENT, what);
+    final position = _position(at);
+    _checkId(id);
+    if (port != 0 || position != null || id != 0) _checkPlaysInputs(what);
     _link.send({
       'kind': 'midi',
       'id': _nextId++,
       'node': node.name,
       'bytes': bytes,
+      if (port != 0) 'port': port,
+      'at': ?position,
+      if (id != 0) 'event': id,
+    });
+  }
+
+  /// Takes back the MIDI this graph sent ahead and that still waits: what has
+  /// [id], on [node] or on every node, or without an id all of it on [node].
+  /// With an [id] the messages of [sendMessage] under it go too. What others
+  /// sent ahead stays. Throws an [ArgumentError] without a node and an id.
+  void cancel({AudNode? node, int id = 0}) {
+    if (node == null && id == 0) {
+      throw ArgumentError('A cancellation needs a node or an id');
+    }
+    const what = 'cancel events';
+    _checkOpen();
+    _checkId(id);
+    if (node != null) _checkThere(node, what);
+    _checkPlaysInputs(what);
+    _link.send({
+      'kind': 'cancel',
+      'id': _nextId++,
+      'node': ?node?.name,
+      if (id != 0) 'event': id,
+    });
+  }
+
+  /// Ends what sounds at the event input [port] of [node], whoever plays it. An
+  /// event that waits for its time stays, [cancel] takes it back.
+  void closeNotes(AudNode node, {int port = 0}) {
+    final what = 'close the notes of ${node.name}';
+    _checkInput(node, port, what);
+    _checkPlaysInputs(what);
+    _link.send({
+      'kind': 'closeNotes',
+      'id': _nextId++,
+      'node': node.name,
+      if (port != 0) 'port': port,
     });
   }
 
@@ -551,6 +607,30 @@ class AudRemoteGraph implements AudGraphClient {
     ),
   };
 
+  // Fails for a node the instance does not have, or not yet.
+  void _checkThere(AudNode node, String what) {
+    if (!_live.nodes.containsKey(node.handle)) _fail(AUD_ERROR_NOT_FOUND, what);
+    if (_isWaiting(node)) _fail(AUD_ERROR_STATE, what);
+  }
+
+  void _checkInput(AudNode node, int port, String what) {
+    _checkOpen();
+    _checkThere(node, what);
+    final inputs = node.descriptor.eventInputs.length;
+    if (inputs == 0) _fail(AUD_ERROR_UNSUPPORTED, what);
+    if (port < 0 || port >= inputs) {
+      _fail(AUD_ERROR_INVALID_ARGUMENT, '$what at input $port');
+    }
+  }
+
+  // The instance keeps the ids of its editors apart in what is left of them.
+  static void _checkId(int id) =>
+      RangeError.checkValueInInterval(id, 0, 0xFFFFFF, 'id');
+
+  void _checkPlaysInputs(String what) {
+    if (!_playsInputs) _fail(AUD_ERROR_UNSUPPORTED, what);
+  }
+
   bool _isWaiting(AudNode node) =>
       !_confirmed.nodes.containsKey(node.handle) &&
       !_underWay.any((batch) => batch.creates(node.handle));
@@ -639,6 +719,7 @@ class AudRemoteGraph implements AudGraphClient {
     }
     final temporary = json['temporary'] as List?;
     _hasTemporary = temporary != null;
+    _playsInputs = json['playsInputs'] == true;
     _confirmed = _copyOf(document, {...?temporary});
     final tried = _assetsOf([
       for (final node in _confirmed.nodes.values)

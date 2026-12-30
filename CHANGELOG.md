@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.7.0 - 2026-12-30
+
+### Added
+
+- Play every event input of a node of a remote graph, at a time and under an id
+- Take back a range of events with aud_graph_cancel_ids
+
+### Fixed
+
+- Count a note once in both kinds of MIDI, so that none stays open
+- End the notes of a removed node whose route became a circle
+- End a running note before the one that strikes it again when its input closes
+
 ## 1.6.1 - 2026-12-30
 
 ### Fixed

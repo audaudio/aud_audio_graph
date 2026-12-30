@@ -605,8 +605,11 @@ class AudGraphFfi implements AudGraph {
     'cancel events',
   );
 
-  /// Ends the notes that sound at the event input [port] of [node];
-  /// [AudGraph.closeNotes] says which and what throws.
+  /// Ends what sounds at the event input [port] of [node], with one note off
+  /// per note at the start of the next block, whoever played it; the notes at
+  /// its other inputs go on. It keeps its place among the events: a note sent
+  /// before it for the next block ends too, one sent after it sounds. An event
+  /// that waits for its time stays, [cancel] takes it back.
   @override
   void closeNotes(AudNode node, {int port = 0}) => AudGraphException.check(
     bindings.aud_graph_close_notes(_pointer, node.handle, port),

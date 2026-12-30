@@ -82,7 +82,6 @@ class Compiler {
     assignPool();
     buildBuses();
     buildRoutes();
-    listClosedInputs();
     finish();
     return program_.release();
   }
@@ -243,10 +242,9 @@ class Compiler {
     linkRetiringEmitters();
   }
 
-  // The event routes a retiring emitter keeps order it before their targets
-  // too: the note offs it hands on would be lost at a node that ran already. A
-  // route that would close a cycle with what was connected since does not: a
-  // node that goes refuses the others no connection.
+  // A retiring emitter runs before the nodes it still hands note offs to:
+  // behind them, what it emits would reach nobody. A route that new connections
+  // turned into a cycle gives no order and is lost.
   void linkRetiringEmitters() {
     for (const EventEdgeId& id : graph_->zombieEventEdges) {
       const auto from = nodeIndex_.find(id.from);
@@ -255,11 +253,15 @@ class Compiler {
       if (!instanceAt(from->second)->retired) continue;
       const uint32_t emitter = readerVertex_[from->second];
       const uint32_t target = writerVertex_[to->second];
-      if (!reaches(target, emitter)) link(emitter, target);
+      if (reaches(target, emitter)) {
+        program_->lostRoutes.push_back(id);
+      } else {
+        link(emitter, target);
+      }
     }
   }
 
-  // Whether a path leads from one vertex to another.
+  // Whether a path of links leads from one vertex to another.
   bool reaches(uint32_t from, uint32_t to) const {
     std::vector<bool> seen(vertices_.size(), false);
     std::vector<uint32_t> open = {from};
@@ -691,6 +693,8 @@ class Compiler {
         continue;
       }
       if (id.to != AUD_GRAPH_NODE && nodeIndex_.count(id.to) == 0) continue;
+      const auto& lost = program_->lostRoutes;
+      if (std::find(lost.begin(), lost.end(), id) != lost.end()) continue;
       addRoute(id);
     }
     std::sort(program_->routes.begin(), program_->routes.end(),
@@ -729,24 +733,6 @@ class Compiler {
 
   // ..........................................................................
   // The adoption lists and the references
-
-  // The inputs of living nodes whose event connection is gone. One that came
-  // back before the realtime thread missed it closes nothing.
-  void listClosedInputs() {
-    for (const RemovedEventEdge& removed : graph_->removedEventEdges) {
-      const auto to = nodeIndex_.find(removed.id.to);
-      if (to == nodeIndex_.end() || instanceAt(to->second)->retired) continue;
-      const auto& events = topology_.events;
-      if (std::find(events.begin(), events.end(), removed.id) != events.end()) {
-        continue;
-      }
-      ClosedInput closed;
-      closed.instance = instanceAt(to->second);
-      closed.port = removed.id.toPort;
-      closed.revision = removed.revision;
-      program_->closedInputs.push_back(closed);
-    }
-  }
 
   void finish() {
     program_->first = !graph_->hasProgram;

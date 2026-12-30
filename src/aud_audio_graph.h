@@ -132,11 +132,10 @@ enum {
   AUD_NOTE_MAP_PARAM_SHIFT = 3,        // -48 to 48
   AUD_NOTE_MAP_PARAM_CHANNEL_OUT = 4,  // 0 to 16
   AUD_NOTE_MAP_NUM_PARAMS = 5,
-  // The note merge: an event input per source, one output. A tone begins with
-  // the first note on and ends with the last note off of its inputs.
+  // The note merge: its event inputs, one per source, and the channels on
+  // which a note on of a tone that sounds strikes it again, as a mask, bit n
+  // for MIDI channel n + 1; on the others it is dropped.
   AUD_NOTE_MERGE_NUM_INPUTS = 64,
-  // A mask of the channels on which a note on of a tone that sounds strikes
-  // it again, bit n for MIDI channel n + 1; on the others it is dropped.
   AUD_NOTE_MERGE_PARAM_RETRIGGER = 0,  // 0 to 65535, 65535 by default
   AUD_NOTE_MERGE_NUM_PARAMS = 1,
 };
@@ -486,11 +485,10 @@ AUD_EXPORT int32_t aud_graph_connect_events(AudGraph* graph, int32_t from,
                                             uint32_t from_port, int32_t to,
                                             uint32_t to_port);
 
-// [control] Removes an event connection. The notes that sound at the event
-// input it led to end with the block that takes the commit, with one note off
-// each, for their own could arrive no more: all of them, also those of another
-// connection to that input. A connection that goes with the node in front of it
-// closes nothing: that node hands on the note offs it gets.
+// [control] Removes an event connection inside the open transaction. The notes
+// that sound at the input end with the next block, those of other connections to
+// the same input too: the engine knows the input a note came in on and not who
+// plays it. A connection made again before that block was never gone.
 AUD_EXPORT int32_t aud_graph_disconnect_events(AudGraph* graph, int32_t from,
                                                uint32_t from_port, int32_t to,
                                                uint32_t to_port);
@@ -543,14 +541,21 @@ AUD_EXPORT int32_t aud_graph_send_event(AudGraph* graph, int32_t node,
 AUD_EXPORT int32_t aud_graph_cancel(AudGraph* graph, int32_t node,
                                     uint32_t id);
 
-// [control, one producer] Ends the running notes the engine delivered to event
-// input `port` of `node`, with one note off each in the block that takes the
-// call; the notes of the other inputs go on. It has its place among the
-// events: a note on sent before it for the next block ends too, one sent after
-// it goes on. What waits for its time stays; aud_graph_cancel takes that back.
-// AUD_ERROR_INVALID_ARGUMENT for the graph itself and an input the node does
-// not have, AUD_ERROR_STATE for a node that has not been committed,
-// AUD_ERROR_RETIRED for a removed node, AUD_ERROR_QUEUE_FULL.
+// [control, one producer] The same for the ids from `first`, at least 1, to
+// `last`, of `node` or of every node when it is 0: who keeps a range of ids to
+// itself takes back all it sent ahead with one call, and nothing of others.
+AUD_EXPORT int32_t aud_graph_cancel_ids(AudGraph* graph, int32_t node,
+                                        uint32_t first, uint32_t last);
+
+// [control, one producer] Ends what sounds at event input `port` of `node`:
+// the running notes the engine delivered there, whoever played them, get one
+// note off each at the start of the block that takes the call. It keeps its
+// place among the events: a note on sent before it for the next block ends as
+// well, one sent after it sounds. An event that waits for its time stays;
+// aud_graph_cancel takes it back. AUD_ERROR_INVALID_ARGUMENT for the graph
+// itself and for an input the node does not have, AUD_ERROR_NOT_FOUND for an
+// unknown node, AUD_ERROR_STATE, AUD_ERROR_RETIRED and AUD_ERROR_QUEUE_FULL as
+// for an event.
 AUD_EXPORT int32_t aud_graph_close_notes(AudGraph* graph, int32_t node,
                                          uint32_t port);
 

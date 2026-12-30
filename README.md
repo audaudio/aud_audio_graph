@@ -129,12 +129,15 @@ The engine behind `src/aud_audio_graph.h`, built on the contracts of
   low-latency opt-out, buffers reused by lifetime — and the realtime thread
   adopts it at the next block start and acknowledges the revision. Removed
   connections fade out over 5 ms, new ones fade in, removed nodes render
-  their tail (at most 10 s) before they are freed.
+  their tail (at most 10 s) before they are freed. A removed event
+  connection ends the notes at the input of the node it led to, unless it is
+  made again before the next block; that of a removed node stays until the node
+  has handed on its note offs.
 - The realtime contract (interop-002): a parameter queue and an event queue
   with fixed capacities that refuse instead of dropping, a per-block budget,
   a time-ordered scheduler with a 10 s lookahead for events in sample, host
-  or beat time, pre-delivery by the path latency, cancellation by id or
-  node of every event whose time has not come - one that is due in the
+  or beat time, pre-delivery by the path latency, cancellation by id,
+  range of ids or node of every event whose time has not come - one that is due in the
   very block that takes the call too -, late events played at the block
   start or dropped, the events of one offset in the order they came -
   note offs first, note ons last -, those of one render request too
@@ -217,28 +220,29 @@ dropped; events of no channel pass unchanged.
 ### The note merge
 
 `aud.graph.note_merge` (`AudNoteMerge` in Dart) lets several sources play one
-target. Each plays an event input of its own, `in1` to `in64`, and every tone -
-a group, a channel and a key, the same in MIDI 1.0 and 2.0 - sounds once:
+target, a sampler for example, so that a tone several of them play sounds once.
+Each source plays an event input of its own, `in1` to `in64`; the node has one
+event output and no audio.
 
-- A tone begins with the first note on and ends with the last note off. A
-  source holds it once, however often it strikes it, and ends none it does not
-  hold while another source does.
-- A note on of a tone that sounds strikes it again, with a note off in front of
-  it at the same sample. On the channels the mask `retrigger` leaves out it is
-  dropped.
-- All sound off, all notes off and the modes that imply it end the notes of
-  their channel for every source, and pass. So does everything else: a pedal
-  one source lifts is up for all.
-- An event counts at the sample it sounds at, not when it was sent; one that
-  was cancelled while it waited never counts. When one source ends a tone at
-  the sample at which another begins it, the engine puts the note off first if
-  both were sent; of what nodes in front emit, the node that runs first comes
-  first.
-- A source that goes ends what it held and nothing else: a released event
-  source, a removed node in front, a removed connection, an input closed with
-  `aud_graph_close_notes`.
-- All inputs together hold 256 notes. A second merge in front of an input has
-  256 of its own.
+- Of a tone - a group, a channel and a key, in either kind of MIDI - the first
+  note on leaves and the last note off. In between, a note on of another source strikes the tone again,
+  a note off and the note on at the same sample, or is dropped: `retrigger` is a
+  mask of the MIDI channels that strike again, all by default.
+- An input holds a tone or does not: two note ons of one input end with one note
+  off. A note off of an input that does not hold the tone is dropped while
+  another one does; when nobody does it passes.
+- All sound off, all notes off and the modes that imply it end the tones of
+  their channel for every input and pass. Everything else passes unchanged,
+  pedals too: a pedal one source lifts is up for all.
+- An event counts at the sample it sounds at. At one sample the note off that
+  ends a running note comes first when the control side, a host or an event
+  source sent it; of what other nodes emit, the node that runs first.
+- A source that goes ends what its input held and no more: an event source that
+  is released, a connection or a node that is removed, or an input
+  `aud_graph_close_notes` closes.
+- The node keeps at most 256 running notes, all inputs together, as every node
+  does; for more, or for more than 64 sources, put a second one in front of an input.
+  What plays the target beside the node is not counted.
 - When the engine ends the notes of the target alone - it resets when the
   transport stops, or was put behind the node while notes are held -, the node
   goes on holding them until their note offs.
@@ -464,9 +468,22 @@ The remote graph answers from its copy of the document and checks types, buses
 and ranges before it sends. What the other side refuses is taken back; the edits
 behind it stay. It knows sample positions of the other graph as times, no other
 clock. An error that only the compiler finds, such as a cycle, arrives with
-`adopted`, while `AudGraph` throws it from `transaction`. `sendMidi` plays a
-MIDI message on one node alone; the other side ends the held notes when the link
-closes.
+`adopted`, while `AudGraph` throws it from `transaction`.
+
+`sendMidi` plays a MIDI message on one node alone: on the event input, at the
+sample position and under the id it names, or on the first input in the next
+block. `cancel` takes back what waits, `closeNotes` ends what sounds at an input.
+When the link closes, the other side ends the held notes, each at its input, and
+what was sent ahead does not sound:
+
+```dart
+final merge = graph.createNode(AudNoteMerge.typeId, name: 'merge');
+// ... connected to an instrument and adopted
+graph.sendMidi(merge, [0x90, 60, 100], port: 3, at: AudTimestamp.sample(96000), id: 7);
+graph.cancel(id: 7);                                    // it never sounds
+graph.closeNotes(merge, port: 3);                       // the other inputs go on
+print(graph.playsInputs);                               // false with an older version there
+```
 
 A node the editor needs only for itself is created with `isTemporary`. No
 document has it, neither the one the other side saves nor `toDocument`, and the
@@ -525,7 +542,7 @@ await graph.adopted(revision);                           // the realtime thread 
 graph.fadeOutput(audible: false);                        // over fadeFrames; the graph renders on
 print(graph.outputAudible);                              // what was asked for last
 graph.sendEvent(osc, noteOn, at: AudTimestamp.beat(4));  // scheduled, pre-delivered by its lead
-graph.closeNotes(osc);                                   // ends what sounds at an event input
+graph.closeNotes(osc);                                   // ends what sounds at its input 0
 graph.transport(const AudTransportRequest.start());
 graph.notifications.listen((n) => ...);                  // revisions, diagnostics, events, loads
 graph.readTap(tap, frames: 512);                         // the recent signal of a tap node
