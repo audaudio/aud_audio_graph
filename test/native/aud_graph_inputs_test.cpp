@@ -121,6 +121,88 @@ AUD_TEST(an_event_with_a_time_is_taken_back_at_its_input) {
   AUD_CHECK(!g_records.empty() && g_records[0].offset == 8);
 }
 
+AUD_TEST(an_event_due_in_the_block_of_the_call_is_taken_back) {
+  // The block before ended at 64, so every time below lies in the block that
+  // takes the events and the calls.
+  InputsFixture i;
+  const AudTimestamp at = atSample(100);
+  AUD_CHECK(i.send(noteOn(60, 100, 3), &at, 7) == AUD_OK);
+  AUD_CHECK(i.send(noteOn(62, 100, 3), &at, 8) == AUD_OK);
+  AUD_CHECK(aud_graph_cancel(i.f.graph, i.node, 7) == AUD_OK);
+  // One sent after the call plays, with the same id too.
+  AUD_CHECK(i.send(noteOn(64, 100, 3), &at, 7) == AUD_OK);
+  AUD_CHECK(i.render() == Arrived({{3, on(62)}, {3, on(64)}}));
+  // Its place in the scheduler is free again, and nothing was dropped.
+  const AudGraphStats s = i.f.stats();
+  AUD_CHECK(s.scheduled == 0 && s.events_dropped == 0 && s.events_late == 0);
+}
+
+AUD_TEST(what_is_taken_back_in_its_block_leaves_no_trace) {
+  InputsFixture i;
+  i.send(noteOn(60, 100, 3));
+  AUD_CHECK(i.render() == Arrived({{3, on(60)}}));
+  // The note off that was taken back does not count as the one that closes the
+  // running note: the next one still goes before the note on at its sample.
+  const AudTimestamp at = atSample(140);
+  i.send(noteOff(60, 3), &at, 7);
+  aud_graph_cancel(i.f.graph, i.node, 7);
+  i.send(noteOn(60, 100, 3), &at);
+  i.send(noteOff(60, 3), &at);
+  AUD_CHECK(i.render() == Arrived({{3, off(60)}, {3, on(60)}}));
+  // Neither does closing the input find a note that never came.
+  const AudTimestamp start = atSample(192);
+  i.send(noteOn(62, 100, 3), &start, 7);
+  aud_graph_close_notes(i.f.graph, i.node, 3);
+  aud_graph_cancel(i.f.graph, i.node, 7);
+  AUD_CHECK(i.render() == Arrived({{3, off(60)}}));
+}
+
+AUD_TEST(a_call_takes_back_what_its_node_and_id_name) {
+  InputsFixture i;
+  const int32_t emitter = i.f.node("aud.test.emitter");
+  i.f.commit([&] {
+    aud_graph_connect_events(i.f.graph, emitter, 0, i.node, 5);
+    aud_graph_connect_events(i.f.graph, AUD_GRAPH_NODE, 0, i.node, 6);
+  });
+  i.render();
+  const auto sendAll = [&] {
+    const AudTimestamp at = atSample(aud_graph_sample_position(i.f.graph) + 9);
+    const AudEvent played = noteOn(60);
+    i.send(noteOn(60, 100, 1), &at, 7);
+    i.send(noteOn(60, 100, 2), &at, 8);
+    aud_graph_send_event(i.f.graph, emitter, &played, &at, 7);
+    aud_graph_send_event(i.f.graph, AUD_GRAPH_NODE, &played, &at, 7);
+  };
+  // All of a node; what goes to others with the same id plays.
+  sendAll();
+  aud_graph_cancel(i.f.graph, i.node, 0);
+  AUD_CHECK(i.render() == Arrived({{6, on(60)}, {5, on(60)}}));
+  // An id of every node, those behind the graph's event output too.
+  sendAll();
+  aud_graph_cancel(i.f.graph, AUD_GRAPH_NODE, 7);
+  AUD_CHECK(i.render() == Arrived({{2, on(60)}}));
+  // Everything that waits; an event without a time does not wait.
+  sendAll();
+  i.send(noteOff(60, 2), nullptr, 7);
+  aud_graph_cancel(i.f.graph, AUD_GRAPH_NODE, 0);
+  AUD_CHECK(i.render() == Arrived({{2, off(60)}}));
+  AUD_CHECK(i.f.stats().scheduled == 0);
+}
+
+AUD_TEST(a_place_of_the_scheduler_comes_back_with_the_event) {
+  InputsFixture i;
+  // More rounds than the scheduler has places: each call frees its own.
+  for (uint32_t n = 0; n < 5000; ++n) {
+    const AudTimestamp at = atSample(aud_graph_sample_position(i.f.graph) + 1);
+    if (i.send(noteOn(60), &at, 7) != AUD_OK) {
+      AUD_CHECK_MSG(false, "the scheduler is full");
+      break;
+    }
+    aud_graph_cancel(i.f.graph, i.node, 7);
+    i.f.render(64);
+  }
+}
+
 AUD_TEST(an_event_source_plays_its_input) {
   InputsFixture i;
   AudEventSource* source =

@@ -107,7 +107,10 @@ external int aud_event_source_stats(
 external int aud_graph_begin(ffi.Pointer<AudGraph> graph);
 
 /// [control, one producer] Cancels waiting events: those with `id`, or all
-/// of `node` when `id` is 0, or every waiting event when both are 0.
+/// of `node` when `id` is 0, or every waiting event when both are 0. An event
+/// waits until the block its time lies in: sent before the call, it is taken
+/// back even when it is due in the very block that takes the call. An event
+/// without a time does not wait, it plays.
 @ffi.Native<ffi.Int32 Function(ffi.Pointer<AudGraph>, ffi.Int32, ffi.Uint32)>()
 external int aud_graph_cancel(ffi.Pointer<AudGraph> graph, int node, int id);
 
@@ -567,11 +570,11 @@ external double aud_graph_sample_rate(ffi.Pointer<AudGraph> graph);
 
 /// [control, one producer] Enqueues an event for `node` at `at` (NULL means
 /// the next block). The event's sample offset is ignored; its port names
-/// the event input. An `id` above zero lets the event be cancelled while it
-/// waits. AUD_ERROR_LOOKAHEAD beyond the lookahead, AUD_ERROR_CAPACITY when
-/// the scheduler is full - an event with a time holds its place from the
-/// enqueue until it leaves the scheduler, so a burst within one block
-/// cannot overrun it -, AUD_ERROR_STATE for a node that has not been
+/// the event input. An `id` above zero lets an event with a time be cancelled
+/// while it waits. AUD_ERROR_LOOKAHEAD beyond the lookahead,
+/// AUD_ERROR_CAPACITY when the scheduler is full - an event with a time holds
+/// its place from the enqueue until it leaves the scheduler, so a burst within
+/// one block cannot overrun it -, AUD_ERROR_STATE for a node that has not been
 /// committed, AUD_ERROR_RETIRED for a removed node.
 @ffi.Native<
   ffi.Int32 Function(

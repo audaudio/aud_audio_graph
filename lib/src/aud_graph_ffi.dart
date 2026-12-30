@@ -565,8 +565,8 @@ class AudGraphFfi implements AudGraph {
 
   /// Sends [event] to [node] at [at]; the event's port names the event
   /// input. [io] as the node sends the event through the graph's event
-  /// output to the nodes connected to it. An [id] above zero lets the event
-  /// be cancelled while it waits.
+  /// output to the nodes connected to it. An [id] above zero lets an event
+  /// with a time be cancelled while it waits.
   @override
   void sendEvent(
     AudNode node,
@@ -596,7 +596,8 @@ class AudGraphFfi implements AudGraph {
   }
 
   /// Cancels waiting events: those with [id], or all of [node] when [id] is
-  /// 0, or every waiting event without both.
+  /// 0, or every waiting event without both; one that is due in the very block
+  /// that takes the call too.
   @override
   void cancel({AudNode? node, int id = 0}) => AudGraphException.check(
     bindings.aud_graph_cancel(_pointer, node?.handle ?? 0, id),

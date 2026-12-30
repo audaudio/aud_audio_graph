@@ -92,7 +92,13 @@ struct Program;
 // ............................................................................
 // Commands (interop-002)
 
-enum class CommandKind : uint32_t { event, cancel, closeNotes, transport };
+enum class CommandKind : uint32_t {
+  event,
+  cancel,
+  closeNotes,
+  transport,
+  takenBack,  // an event a cancellation of the same block took back
+};
 
 // A command of the event queue: an event with its time, a cancellation, the
 // closing of the event input `event.port` names, or a transport request.

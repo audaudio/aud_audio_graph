@@ -134,13 +134,15 @@ The engine behind `src/aud_audio_graph.h`, built on the contracts of
   with fixed capacities that refuse instead of dropping, a per-block budget,
   a time-ordered scheduler with a 10 s lookahead for events in sample, host
   or beat time, pre-delivery by the path latency, cancellation by id or
-  node, late events played at the block start or dropped, the events of
-  one offset in the order they came - note offs first, note ons last -,
-  those of one render request too (ticket 37), running notes tracked per
-  event input and closed on retirement, stop and reset, when an event
-  connection to their input is removed and when the control thread closes
-  an input (`aud_graph_close_notes`), lossy taps, a notification thread
-  that wakes the control thread.
+  node of every event whose time has not come - one that is due in the
+  very block that takes the call too -, late events played at the block
+  start or dropped, the events of one offset in the order they came -
+  note offs first, note ons last -, those of one render request too
+  (ticket 37), running notes tracked per event input and closed on
+  retirement, stop and reset, when an event connection to their input is
+  removed and when the control thread closes an input
+  (`aud_graph_close_notes`), lossy taps, a notification thread that wakes
+  the control thread.
 - The lifecycle (lifecycle-001): created, prepared, running, suspended,
   stopped, disposed; a re-prepare for a new sample rate or block size.
 - Time (time-001): the stream's host times feed the filter of the core,

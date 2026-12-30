@@ -524,18 +524,21 @@ AUD_EXPORT int32_t aud_graph_set_param(AudGraph* graph, int32_t node,
 
 // [control, one producer] Enqueues an event for `node` at `at` (NULL means
 // the next block). The event's sample offset is ignored; its port names
-// the event input. An `id` above zero lets the event be cancelled while it
-// waits. AUD_ERROR_LOOKAHEAD beyond the lookahead, AUD_ERROR_CAPACITY when
-// the scheduler is full - an event with a time holds its place from the
-// enqueue until it leaves the scheduler, so a burst within one block
-// cannot overrun it -, AUD_ERROR_STATE for a node that has not been
+// the event input. An `id` above zero lets an event with a time be cancelled
+// while it waits. AUD_ERROR_LOOKAHEAD beyond the lookahead,
+// AUD_ERROR_CAPACITY when the scheduler is full - an event with a time holds
+// its place from the enqueue until it leaves the scheduler, so a burst within
+// one block cannot overrun it -, AUD_ERROR_STATE for a node that has not been
 // committed, AUD_ERROR_RETIRED for a removed node.
 AUD_EXPORT int32_t aud_graph_send_event(AudGraph* graph, int32_t node,
                                         const AudEvent* event,
                                         const AudTimestamp* at, uint32_t id);
 
 // [control, one producer] Cancels waiting events: those with `id`, or all
-// of `node` when `id` is 0, or every waiting event when both are 0.
+// of `node` when `id` is 0, or every waiting event when both are 0. An event
+// waits until the block its time lies in: sent before the call, it is taken
+// back even when it is due in the very block that takes the call. An event
+// without a time does not wait, it plays.
 AUD_EXPORT int32_t aud_graph_cancel(AudGraph* graph, int32_t node,
                                     uint32_t id);
 

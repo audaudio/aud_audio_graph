@@ -51,6 +51,14 @@ uint32_t domainIndex(uint32_t domain) {
   }
 }
 
+// Whether a cancellation of `instance` (every one when NULL) and `id` (every
+// one when 0) takes back an event for `target` with the id `eventId`.
+bool cancels(const NodeInstance* instance, uint32_t id,
+             const NodeInstance* target, uint32_t eventId) {
+  return (instance == nullptr || target == instance) &&
+         (id == 0 || eventId == id);
+}
+
 }  // namespace
 
 void Scheduler::init(uint32_t capacity) {
@@ -140,9 +148,7 @@ uint32_t Scheduler::cancel(const NodeInstance* instance, uint32_t id,
     for (size_t i = 0; i < heap.items.size(); ++i) {
       const uint32_t index = heap.items[i];
       const ScheduledEvent& event = pool[index];
-      const bool matches = (instance == nullptr || event.instance == instance) &&
-                           (id == 0 || event.id == id);
-      if (matches) {
+      if (cancels(instance, id, event.instance, event.id)) {
         if (removed != nullptr) removed(user, event.event);
         release(index);
         cancelled += 1;
@@ -1540,11 +1546,35 @@ void deliverDeferred(AudGraph* graph) {
   }
 }
 
+// Takes back the events with a time that were sent before a cancellation and
+// popped in the same block: one that is due by now would go into the block's
+// table, where the scheduler does not find it. They go before anything is
+// placed, so none leaves a trace - no rank taken, no input closed for it,
+// nothing handed to the host. An event without a time does not wait and plays.
+void takeBackPopped(AudGraph* graph) {
+  for (uint32_t i = 0; i < graph->numPopped; ++i) {
+    const Command& call = graph->popped[i];
+    if (call.kind != CommandKind::cancel) continue;
+    for (uint32_t k = 0; k < i; ++k) {
+      Command& command = graph->popped[k];
+      if (command.kind != CommandKind::event || !command.reserved ||
+          !cancels(call.instance, call.id, command.instance, command.id)) {
+        continue;
+      }
+      command.kind = CommandKind::takenBack;
+      releaseMessage(graph, command.event);
+      releaseScheduled(graph, 1);
+    }
+  }
+}
+
 // Places the popped events, applies the cancellations and closes the inputs
 // in their order.
 void deliverPopped(AudGraph* graph) {
+  takeBackPopped(graph);
   for (uint32_t i = 0; i < graph->numPopped; ++i) {
     const Command& command = graph->popped[i];
+    if (command.kind == CommandKind::takenBack) continue;
     if (command.kind == CommandKind::cancel) {
       releaseScheduled(graph,
                        graph->scheduler.cancel(command.instance, command.id,

@@ -137,7 +137,9 @@ Die Engine hinter `src/aud_audio_graph.h`, gebaut auf den Verträgen von
   mit festen Kapazitäten, die ablehnen statt zu verwerfen, ein Budget pro
   Block, ein zeitgeordneter Scheduler mit 10 s Vorausschau für Events in
   Sample-, Host- oder Beat-Zeit, die Vorab-Zustellung um die Pfadlatenz,
-  der Abbruch nach ID oder Node, späte Events am Blockanfang gespielt oder
+  das Zurücknehmen nach ID oder Node von allem, dessen Zeit noch nicht
+  gekommen ist - auch von einem Event, das genau in dem Block fällig ist,
+  der den Aufruf übernimmt -, späte Events am Blockanfang gespielt oder
   verworfen, die Events eines Offsets in der Reihenfolge, in der sie
   kamen - Note-Offs zuerst, Note-Ons zuletzt -, auch die eines
   Render-Requests (Ticket 37), klingende Noten je Event-Eingang verfolgt
