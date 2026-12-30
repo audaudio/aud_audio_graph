@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.6.1 - 2026-12-30
+
+### Fixed
+
+- Fix cancelling an event due in the block of the call
+- Fix the order of events that waited for a parked node
+- Fix a release that left a note of a parked node open
+
 ## 1.6.0 - 2026-12-30
 
 ### Added

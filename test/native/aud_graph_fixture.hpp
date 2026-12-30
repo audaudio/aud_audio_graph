@@ -371,6 +371,7 @@ struct Preset {
   std::string order;  // the string keys in the order they were set
   uint32_t calls = 0;
   uint32_t events = 0;  // events seen in process
+  std::vector<uint32_t> heard;  // their first words, as far as reserved
   bool sounding[128] = {};  // the notes on
   uint32_t held() const {
     uint32_t count = 0;
@@ -398,6 +399,7 @@ inline std::function<void()> g_duringStateCall;
 
 inline void* presetCreate(const AudNodeDescriptor*, const AudHostApi*) {
   g_lastPreset = new Preset();
+  g_lastPreset->heard.reserve(1024);
   return g_lastPreset;
 }
 inline void presetDestroy(void* instance) { delete presetOf(instance); }
@@ -426,6 +428,7 @@ inline void presetProcess(void* instance, const AudProcessContext* context) {
   p->events += context->num_events;
   for (uint32_t i = 0; i < context->num_events; ++i) {
     const AudEvent& e = context->events[i];
+    if (p->heard.size() < p->heard.capacity()) p->heard.push_back(e.words[0]);
     if (e.type == AUD_EVENT_PARAM) {
       presetSetParam(instance, e.words[0], aud_event_param_value(&e));
     } else if (e.type == AUD_EVENT_UMP && aud_ump_is_note_on(e.words[0], e.words[1])) {

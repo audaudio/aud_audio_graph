@@ -137,7 +137,9 @@ Die Engine hinter `src/aud_audio_graph.h`, gebaut auf den Verträgen von
   mit festen Kapazitäten, die ablehnen statt zu verwerfen, ein Budget pro
   Block, ein zeitgeordneter Scheduler mit 10 s Vorausschau für Events in
   Sample-, Host- oder Beat-Zeit, die Vorab-Zustellung um die Pfadlatenz,
-  der Abbruch nach ID oder Node, späte Events am Blockanfang gespielt oder
+  das Zurücknehmen nach ID oder Node von allem, dessen Zeit noch nicht
+  gekommen ist - auch von einem Event, das genau in dem Block fällig ist,
+  der den Aufruf übernimmt -, späte Events am Blockanfang gespielt oder
   verworfen, die Events eines Offsets in der Reihenfolge, in der sie
   kamen - Note-Offs zuerst, Note-Ons zuletzt -, auch die eines
   Render-Requests (Ticket 37), klingende Noten je Event-Eingang verfolgt
@@ -327,12 +329,12 @@ geleert, nach dem Scheduler und vor den Events des Hosts.
 - `aud_event_source_release`, von jedem Thread: vor dem nächsten Leeren
   wird die Queue geräumt - Note-offs und Controller am Blockanfang,
   Note-ons verworfen und gezählt -, dann schließen die Noten des
-  Event-Eingangs, den die Quelle spielt, und CC64 = 0 und CC66 = 0 heben die
-  Pedale, die sie geliefert hat; die Noten der anderen Eingänge des Ziels
-  klingen weiter. Ein entfernter Ziel-Node bekommt die Pedal-offs mit seinen
-  Note-offs; die Routen eines abtretenden Nodes zu lebenden Nodes bleiben,
-  bis er fertig ist, damit die Note-offs eines Pass-through-Nodes
-  stromabwärts ankommen.
+  Event-Eingangs, den die Quelle spielt, auch eine, die noch auf ein geparktes
+  Ziel wartet, und CC64 = 0 und CC66 = 0 heben die Pedale, die sie geliefert
+  hat; die Noten der anderen Eingänge des Ziels klingen weiter. Ein entfernter
+  Ziel-Node bekommt die Pedal-offs mit seinen Note-offs; die Routen eines
+  abtretenden Nodes zu lebenden Nodes bleiben, bis er fertig ist, damit die
+  Note-offs eines Pass-through-Nodes stromabwärts ankommen.
 - `aud_graph_destroy_event_source` zieht die Quelle zurück; der
   Realtime-Thread gibt die Noten frei und lässt beim nächsten Block los
   (`AUD_NOTIFY_SOURCE_DONE`), `aud_graph_take_notifications` gibt sie
@@ -415,7 +417,8 @@ Plugin-Shells tun (plugin-002):
   Events, die der Graph an seinen Event-Eingang sendet, und nehmen ein
   Freewheel-Flag.
 - `aud_graph_node_save_state` und `aud_graph_node_load_state` parken einen
-  Node eines laufenden Graphen für den Aufruf.
+  Node eines laufenden Graphen für den Aufruf; seine Events warten auf seinen
+  nächsten Block, in der Reihenfolge ihrer Zeiten.
 
 Dart kapselt ihn als `AudHost`; `AudGraph` hat `saveState`, `loadState`,
 `addAsset`, `assetPath`, `outputTail` und schreibt die State-Blobs in

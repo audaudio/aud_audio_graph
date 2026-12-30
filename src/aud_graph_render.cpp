@@ -51,6 +51,14 @@ uint32_t domainIndex(uint32_t domain) {
   }
 }
 
+// Whether a cancellation of `instance` (every one when NULL) and `id` (every
+// one when 0) takes back an event for `target` with the id `eventId`.
+bool cancels(const NodeInstance* instance, uint32_t id,
+             const NodeInstance* target, uint32_t eventId) {
+  return (instance == nullptr || target == instance) &&
+         (id == 0 || eventId == id);
+}
+
 }  // namespace
 
 void Scheduler::init(uint32_t capacity) {
@@ -140,9 +148,7 @@ uint32_t Scheduler::cancel(const NodeInstance* instance, uint32_t id,
     for (size_t i = 0; i < heap.items.size(); ++i) {
       const uint32_t index = heap.items[i];
       const ScheduledEvent& event = pool[index];
-      const bool matches = (instance == nullptr || event.instance == instance) &&
-                           (id == 0 || event.id == id);
-      if (matches) {
+      if (cancels(instance, id, event.instance, event.id)) {
         if (removed != nullptr) removed(user, event.event);
         release(index);
         cancelled += 1;
@@ -212,18 +218,18 @@ uint32_t noteKey(const AudEvent& event) {
 // the block's note offs fill the table, the rest keep their order too.
 uint32_t rankOf(const AudGraph* graph, const AudEvent& event,
                 NodeInstance* instance) {
-  if (event.type != AUD_EVENT_UMP) return 1;
-  if (aud_ump_is_note_on(event.words[0], event.words[1])) return 2;
-  if (!aud_ump_is_note_off(event.words[0], event.words[1])) return 1;
+  if (event.type != AUD_EVENT_UMP) return kRankOther;
+  if (aud_ump_is_note_on(event.words[0], event.words[1])) return kRankNoteOn;
+  if (!aud_ump_is_note_off(event.words[0], event.words[1])) return kRankOther;
   if (instance->closedBlock != graph->blockSerial) {
     instance->closedNotes.count = 0;
     instance->closedBlock = graph->blockSerial;
   }
   const uint32_t key = noteKey(event);
   if (!instance->notes.contains(key) || instance->closedNotes.contains(key)) {
-    return 2;
+    return kRankNoteOn;
   }
-  return instance->closedNotes.add(key) ? 0 : 2;
+  return instance->closedNotes.add(key) ? kRankNoteOff : kRankNoteOn;
 }
 
 // Whether the block's event table takes another event.
@@ -232,7 +238,7 @@ bool blockHasRoom(const AudGraph* graph) {
 }
 
 bool addBlockEvent(AudGraph* graph, uint32_t node, const AudEvent& event,
-                   uint32_t offset, uint64_t sequence) {
+                   uint32_t offset, uint64_t sequence, bool waited = false) {
   if (graph->numBlockEvents >= graph->blockEvents.size()) {
     graph->diagnostics.overflow += 1;
     graph->eventsDropped.fetch_add(1, std::memory_order_relaxed);
@@ -241,7 +247,9 @@ bool addBlockEvent(AudGraph* graph, uint32_t node, const AudEvent& event,
   }
   BlockEvent& entry = graph->blockEvents[graph->numBlockEvents];
   entry.node = node;
+  // Also for one that waited: a note off among them closes its note.
   entry.rank = rankOf(graph, event, graph->current->nodes[node].instance);
+  if (waited) entry.rank = kRankWaited;
   entry.sequence = sequence;
   entry.arrival = graph->numBlockEvents++;
   entry.event = event;
@@ -442,21 +450,33 @@ uint32_t lastNotesAt(const AudGraph* graph, uint32_t node, uint32_t input,
 // Closes the notes of one event input at the start of the block, those that
 // run and those the table begins there by now - postponed for a parked node,
 // or sent ahead of the call -, with one note off each. What comes later in the
-// block goes on. For an input the control side closes and one whose connection
-// went.
-void closeInput(AudGraph* graph, NodeInstance* instance, uint32_t input) {
+// block goes on. For an input the control side closes, one whose connection
+// went, and the release of a source in front of a parked node. The release is
+// `bounded`: of the table it ends only what waited for the node, and at a full
+// table it stops like closeNotes - a note it leaves is in the tracker or waits
+// again when the next block goes on. True once every one of the notes is
+// closed.
+bool closeInput(AudGraph* graph, NodeInstance* instance, uint32_t input,
+                bool bounded = false) {
   const uint32_t node = instance->rtIndex;
   LastNote last[NoteTracker::kCapacity];
   const uint32_t count = lastNotesAt(graph, node, input, last);
+  const auto goesOn = [bounded](const LastNote& note) {
+    return bounded && note.isOn && note.rank != kRankWaited;
+  };
   NoteTracker& notes = instance->notes;
   // A running note the block ends already needs no second note off.
-  for (uint32_t i = 0; i < count; ++i) notes.remove(last[i].key);
-  closeNotes(graph, instance, node, input);
+  for (uint32_t i = 0; i < count; ++i) {
+    if (!goesOn(last[i])) notes.remove(last[i].key);
+  }
+  if (!closeNotes(graph, instance, node, input, bounded)) return false;
   // The note off stands right behind the note on it ends.
   for (uint32_t i = 0; i < count; ++i) {
-    if (!last[i].isOn) continue;
+    if (!last[i].isOn || goesOn(last[i])) continue;
+    if (bounded && !blockHasRoom(graph)) return false;
     addBlockEvent(graph, node, noteOffOf(last[i].key), 0, last[i].sequence);
   }
+  return true;
 }
 
 // Notes a note on or off that a node which passes its events on handed
@@ -1325,10 +1345,14 @@ bool releaseSource(AudGraph* graph, AudEventSource* source, bool accepts,
                    uint32_t* budget) {
   if (!flushSource(graph, source, accepts, budget)) return false;
   if (accepts) {
-    if (!closeNotes(graph, source->target, source->target->rtIndex,
-                    source->port, true)) {
-      return false;
-    }
+    NodeInstance* target = source->target;
+    // The notes that wait for a parked node are in the table and not in the
+    // tracker yet.
+    const bool closed =
+        target->rtParked
+            ? closeInput(graph, target, source->port, true)
+            : closeNotes(graph, target, target->rtIndex, source->port, true);
+    if (!closed) return false;
     if (!liftPedals(graph, source)) return false;
   } else {
     for (uint32_t group = 0; group < 16; ++group) {
@@ -1522,8 +1546,9 @@ void closePendingNotes(AudGraph* graph) {
   }
 }
 
-// Hands the events postponed for parked nodes to the block, at its start
-// and in their order, to the nodes that still take events (ticket 20).
+// Hands the events postponed for parked nodes to the block, at its start,
+// before everything else there and in the order of their times, to the nodes
+// that still take events (ticket 20).
 void deliverDeferred(AudGraph* graph) {
   const uint32_t count = graph->numDeferred;
   graph->numDeferred = 0;
@@ -1535,16 +1560,39 @@ void deliverDeferred(AudGraph* graph) {
       releaseMessage(graph, deferred.event);
       continue;
     }
-    addBlockEvent(graph, deferred.instance->rtIndex, deferred.event, 0,
-                  deferred.sequence);
+    addBlockEvent(graph, deferred.instance->rtIndex, deferred.event, 0, 0, true);
+  }
+}
+
+// Takes back the events with a time that were sent before a cancellation and
+// popped in the same block: one that is due by now would go into the block's
+// table, where the scheduler does not find it. They go before anything is
+// placed, so none leaves a trace - no rank taken, no input closed for it,
+// nothing handed to the host. An event without a time does not wait and plays.
+void takeBackPopped(AudGraph* graph) {
+  for (uint32_t i = 0; i < graph->numPopped; ++i) {
+    const Command& call = graph->popped[i];
+    if (call.kind != CommandKind::cancel) continue;
+    for (uint32_t k = 0; k < i; ++k) {
+      Command& command = graph->popped[k];
+      if (command.kind != CommandKind::event || !command.reserved ||
+          !cancels(call.instance, call.id, command.instance, command.id)) {
+        continue;
+      }
+      command.kind = CommandKind::takenBack;
+      releaseMessage(graph, command.event);
+      releaseScheduled(graph, 1);
+    }
   }
 }
 
 // Places the popped events, applies the cancellations and closes the inputs
 // in their order.
 void deliverPopped(AudGraph* graph) {
+  takeBackPopped(graph);
   for (uint32_t i = 0; i < graph->numPopped; ++i) {
     const Command& command = graph->popped[i];
+    if (command.kind == CommandKind::takenBack) continue;
     if (command.kind == CommandKind::cancel) {
       releaseScheduled(graph,
                        graph->scheduler.cancel(command.instance, command.id,
@@ -1598,7 +1646,7 @@ void sortBlockEvents(AudGraph* graph) {
 
 // Gathers the events of a node in ascending offset: the sorted table and
 // the chain of events emitted into it during this block.
-uint32_t gatherEvents(AudGraph* graph, uint32_t node, NodeInstance* instance) {
+uint32_t gatherEvents(AudGraph* graph, uint32_t node) {
   const NodeRange& range = graph->nodeRanges[node];
   uint32_t count = 0;
   for (uint32_t k = range.begin; k < range.end; ++k) {
@@ -1617,6 +1665,12 @@ uint32_t gatherEvents(AudGraph* graph, uint32_t node, NodeInstance* instance) {
     count += 1;
     index = graph->emitted[index].next;
   }
+  return count;
+}
+
+// Tracks the notes of the `count` events gathered for a node and drops the
+// note ons its tracker cannot hold; returns how many events are left.
+uint32_t trackGathered(AudGraph* graph, NodeInstance* instance, uint32_t count) {
   uint32_t kept = 0;
   for (uint32_t i = 0; i < count; ++i) {
     if (!trackNote(graph, instance, graph->nodeEvents[i])) continue;
@@ -1820,7 +1874,7 @@ void runWrapped(AudGraph* graph, NodeInstance* instance,
 // Keeps an event of a parked node for the next block; 0 when the buffer
 // is full and the event is dropped.
 uint32_t postpone(AudGraph* graph, NodeInstance* instance,
-                  const AudEvent& event, uint64_t sequence) {
+                  const AudEvent& event) {
   if (graph->numDeferred >= graph->deferred.size()) {
     graph->diagnostics.overflow += 1;
     graph->eventsDropped.fetch_add(1, std::memory_order_relaxed);
@@ -1830,13 +1884,13 @@ uint32_t postpone(AudGraph* graph, NodeInstance* instance,
   DeferredEvent& deferred = graph->deferred[graph->numDeferred++];
   deferred.instance = instance;
   deferred.event = event;
-  deferred.sequence = sequence;
   return 1;
 }
 
 // A parked node (ticket 20): the control thread runs one of its state
 // calls, so the block leaves it alone and clears its outputs; its events
-// wait for the next block - a note off dropped here would hang a note.
+// wait for the next block - a note off dropped here would hang a note - in the
+// order the node would have got them.
 void skipParked(AudGraph* graph, const Job& job, uint32_t frames) {
   Program* program = graph->current;
   ProgramNode& node = program->nodes[job.node];
@@ -1844,15 +1898,10 @@ void skipParked(AudGraph* graph, const Job& job, uint32_t frames) {
     const AudAudioBus& bus = program->buses[node.firstOutputBus + b];
     clearChannels(bus.channels, bus.num_channels, frames);
   }
-  const NodeRange& range = graph->nodeRanges[job.node];
+  const uint32_t numEvents = gatherEvents(graph, job.node);
   uint32_t postponed = 0;
-  for (uint32_t k = range.begin; k < range.end; ++k) {
-    const BlockEvent& entry = graph->blockEvents[k];
-    postponed += postpone(graph, node.instance, entry.event, entry.sequence);
-  }
-  for (uint32_t index = range.emittedHead; index != UINT32_MAX;
-       index = graph->emitted[index].next) {
-    postponed += postpone(graph, node.instance, graph->emitted[index].event, 0);
+  for (uint32_t i = 0; i < numEvents; ++i) {
+    postponed += postpone(graph, node.instance, graph->nodeEvents[i]);
   }
   // One diagnostic when the park begins; the blocks after it postpone the
   // same events again.
@@ -1887,7 +1936,8 @@ void runNode(AudGraph* graph, const Job& job, uint32_t frames) {
     }
     instance->pendingReset = kNoReset;
   }
-  const uint32_t numEvents = gatherEvents(graph, job.node, instance);
+  const uint32_t numEvents =
+      trackGathered(graph, instance, gatherEvents(graph, job.node));
   AudProcessContext context{};
   context.struct_size = sizeof(AudProcessContext);
   context.frames = frames;
