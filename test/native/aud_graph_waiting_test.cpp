@@ -563,6 +563,90 @@ AUD_TEST(a_node_the_transport_does_not_reset_keeps_the_notes_that_wait) {
   AUD_CHECK(p.held() == 1 && g_lastPreset->resets == 0);
 }
 
+AUD_TEST(a_stop_ends_a_note_whose_end_waits) {
+  // The note off of a running note waits with a closed input, an earlier seek
+  // or a second note on of its pitch when the stop comes: it ends once.
+  const auto endsAfter = [](const std::function<void(ParkedFixture&)>& meanwhile) {
+    for (const bool transport : {false, true}) {
+      ParkedFixture p;
+      AUD_CHECK(p.f.request(AUD_TRANSPORT_REQUEST_START) == AUD_OK);
+      p.send(p.node, noteOn(60));
+      p.render();
+      p.whileParked([&] {
+        meanwhile(p);
+        p.f.render(64);
+        p.f.render(64);
+      });
+      if (transport) {
+        AUD_CHECK(p.f.request(AUD_TRANSPORT_REQUEST_STOP) == AUD_OK);
+      } else {
+        aud_graph_stop(p.f.graph);
+        aud_graph_start(p.f.graph);
+      }
+      AUD_CHECK(p.render() == Words({off(60)}));
+      AUD_CHECK(p.held() == 0);
+    }
+  };
+  const auto closes = [](ParkedFixture& p) {
+    AUD_CHECK(aud_graph_close_notes(p.f.graph, p.node, 0) == AUD_OK);
+  };
+  endsAfter(closes);
+  endsAfter([](ParkedFixture& p) {
+    AUD_CHECK(p.f.request(AUD_TRANSPORT_REQUEST_SEEK, 0, AUD_BEAT_FACTOR) == AUD_OK);
+  });
+  endsAfter([&](ParkedFixture& p) {
+    p.sendAndRender({noteOn(60)});
+    closes(p);
+  });
+  endsAfter([](ParkedFixture& p) { p.sendAndRender({noteOff(60), noteOn(60)}); });
+}
+
+AUD_TEST(no_note_outlives_a_stop_whatever_came_before) {
+  // Notes at once, ahead and late, jumps of the stream, seeks and closed inputs,
+  // half of it while a state call runs. A stop then ends every note.
+  for (uint32_t seed = 1; seed <= 200; ++seed) {
+    ParkedFixture p;
+    std::mt19937 random(seed);
+    const auto below = [&random](uint32_t n) { return random() % n; };
+    AUD_CHECK(p.f.request(AUD_TRANSPORT_REQUEST_START) == AUD_OK);
+    const auto play = [&] {
+      const int64_t now = aud_graph_sample_position(p.f.graph);
+      for (uint32_t n = below(8); n > 0; --n) {
+        const AudEvent event =
+            below(3) == 0 ? noteOff(60 + below(4)) : noteOn(60 + below(4));
+        const int32_t to = below(4) == 0 ? p.emitter : p.node;
+        if (below(3) == 0) {
+          p.send(to, event);
+        } else {
+          p.send(to, event, std::max<int64_t>(0, now - 200 + below(500)));
+        }
+      }
+      if (below(6) == 0) aud_graph_close_notes(p.f.graph, p.node, 0);
+      if (below(6) == 0) {
+        p.f.request(AUD_TRANSPORT_REQUEST_SEEK, 0, below(8) * AUD_BEAT_FACTOR);
+      }
+      AudStreamTime time{};
+      time.struct_size = sizeof(time);
+      time.sample_rate = kRate;
+      time.frames = 64;
+      time.sample_position = now + 300;
+      p.f.render(64, below(4) == 0 ? &time : nullptr);
+    };
+    for (int round = 0; round < 8; ++round) {
+      play();
+      if (below(2) == 0) p.whileParked([&] { play(); play(); });
+    }
+    aud_graph_cancel(p.f.graph, AUD_GRAPH_NODE, 0);
+    p.whileParked([&] { p.sendAndRender({noteOn(65)}); });
+    aud_graph_stop(p.f.graph);
+    aud_graph_start(p.f.graph);
+    p.f.render(64);
+    AUD_CHECK(p.held() == 0);
+    AUD_CHECK(p.render().empty());
+    AUD_CHECK(p.f.stats().events_dropped == 0);
+  }
+}
+
 // ############################################################################
 // Of two values of a parameter the one set last holds
 

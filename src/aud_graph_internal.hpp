@@ -311,6 +311,9 @@ struct NodeInstance {
   // Realtime thread.
   uint32_t rtIndex = UINT32_MAX;  // index in the adopted program
   NoteTracker notes;
+  // The notes the node got a note on of and no end yet. `notes` is ahead of
+  // it while the note off that closes one waits for a parked node.
+  NoteTracker sounding;
   // The keys of the note offs the block brought so far, of the block
   // `closedBlock` only: a note off ranks first only as the first of its
   // pitch (rankOf).
@@ -329,6 +332,8 @@ struct NodeInstance {
   // runs before the node's next process call.
   uint32_t pendingReset = kNoReset;
   bool rtParked = false;  // the last block skipped the node
+  // The last block a stop or a reset took out the notes that waited.
+  uint64_t takenOutBlock = UINT64_MAX;
   bool rtStopped = false;        // the transport was stopped at the last block
   uint32_t fadeRemaining = 0;    // the incoming fade
   uint32_t tailRemaining = 0;    // the tail, or the outgoing fade
@@ -746,7 +751,6 @@ struct AudGraph {
   uint32_t numParamsSet = 0;
   std::vector<aud::BlockEvent> blockEvents;
   uint32_t numBlockEvents = 0;
-  bool bringsWaited = false;  // the table got events that waited
   uint64_t blockSerial = 0;  // counts the blocks of the realtime thread
   std::vector<AudEvent> nodeEvents;
   std::vector<aud::EmittedEvent> emitted;
