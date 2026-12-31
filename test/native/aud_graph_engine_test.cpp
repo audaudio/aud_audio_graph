@@ -139,8 +139,8 @@ AUD_TEST(parks_a_node_for_its_state_calls) {
   AUD_CHECK(p->overlaps.load() == 0);
   // A stream keeps rendering while the control thread saves and loads:
   // no state call overlaps a process call, the parked blocks skip the
-  // node, and every event sent meanwhile is either delivered or reported
-  // as dropped for the parked node.
+  // node, and every event sent meanwhile is delivered, but for the notes a
+  // seek takes out while they wait.
   p->stateCallNs = 200000;
   std::atomic<bool> stop{false};
   std::atomic<uint32_t> blocks{0};
@@ -151,13 +151,14 @@ AUD_TEST(parks_a_node_for_its_state_calls) {
       blocks.fetch_add(1);
     }
   });
-  // Parameters, transport seeks that reset the node, and note pairs go
-  // out while the state calls run: none of them may meet a state call,
-  // none may be lost - a note off dropped for a parked node would hang.
+  // Parameters, transport seeks that reset the node, controllers and note
+  // pairs go out while the state calls run: none of them may meet a state
+  // call, no controller may be lost, and no note may hang.
+  const uint32_t control = ccWord(1, 5);
   uint32_t sent = 0;
   const auto send = [&](const AudEvent& event) {
     if (aud_graph_send_event(f.graph, preset, &event, nullptr, 0) == AUD_OK) {
-      sent += 1;
+      sent += event.words[0] == control ? 1 : 0;
     }
   };
   std::vector<AudGraphNotification> notifications;
@@ -177,6 +178,7 @@ AUD_TEST(parks_a_node_for_its_state_calls) {
     for (int k = 0; k < 10; ++k) {
       send(noteOn(60 + k));
       AUD_CHECK(aud_graph_set_param(f.graph, preset, 1, static_cast<float>(k), 0) == AUD_OK);
+      send(aud_event_ump(&control, 1, 0, 0));
       send(noteOff(60 + k));
     }
     AUD_CHECK(f.request(AUD_TRANSPORT_REQUEST_SEEK, 0, i * AUD_BEAT_FACTOR) == AUD_OK);
@@ -189,7 +191,8 @@ AUD_TEST(parks_a_node_for_its_state_calls) {
   // The commands sent after the last block of the stream are still queued.
   for (int i = 0; i < 4; ++i) f.render(64);
   AUD_CHECK(p->overlaps.load() == 0);
-  AUD_CHECK(p->events >= sent && p->held() == 0);
+  AUD_CHECK(sent > 0 && p->controls == sent && p->held() == 0);
+  AUD_CHECK(p->b == 9);  // the value set last
   AUD_CHECK(p->resets > 0);
   const std::vector<AudGraphNotification> rest = f.takeAll();
   notifications.insert(notifications.end(), rest.begin(), rest.end());

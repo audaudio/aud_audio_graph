@@ -311,11 +311,18 @@ struct NodeInstance {
   // Realtime thread.
   uint32_t rtIndex = UINT32_MAX;  // index in the adopted program
   NoteTracker notes;
+  // The notes the node got a note on of and no end yet. `notes` is ahead of
+  // it while the note off that closes one waits for a parked node.
+  NoteTracker sounding;
   // The keys of the note offs the block brought so far, of the block
   // `closedBlock` only: a note off ranks first only as the first of its
   // pitch (rankOf).
   NoteTracker closedNotes;
   uint64_t closedBlock = UINT64_MAX;
+  // The parameters the events of the block `changedBlock` change, a bit for
+  // each index modulo 64.
+  uint64_t changedParams = 0;
+  uint64_t changedBlock = UINT64_MAX;
   // The notes a node that passes its events on handed out of the graph,
   // each with the output it left on in the port of its key (ticket 37).
   NoteTracker passedNotes;
@@ -325,6 +332,8 @@ struct NodeInstance {
   // runs before the node's next process call.
   uint32_t pendingReset = kNoReset;
   bool rtParked = false;  // the last block skipped the node
+  // The last block a stop or a reset took out the notes that waited.
+  uint64_t takenOutBlock = UINT64_MAX;
   bool rtStopped = false;        // the transport was stopped at the last block
   uint32_t fadeRemaining = 0;    // the incoming fade
   uint32_t tailRemaining = 0;    // the tail, or the outgoing fade
@@ -534,16 +543,19 @@ struct TransportProvider {
 
 // The rank of an event among those of its node at one offset (interop-002).
 // What waited for a parked node goes before all of the block: its time came
-// in a block before.
+// in a block before. What is late comes next, behind the note offs of a stop or
+// a reset, which belong to the notes from before.
 enum : uint32_t {
   kRankWaited,
+  kRankClosed,   // the note offs that close what runs
+  kRankLate,     // behind their time, in the order of their times
   kRankNoteOff,  // the first of a pitch that sounds
   kRankOther,
   kRankNoteOn,  // and the note offs behind one
 };
 
-// An entry of the table, ordered by node, offset, rank, sequence and
-// arrival. Several paths add events of one sequence - every event of a
+// An entry of the table, ordered by node, offset, rank, the time of a late
+// one, sequence and arrival (comesBefore). Several paths add events of one sequence - every event of a
 // render request, the note offs that close the notes of a node, the events
 // that waited for a parked node, an event of the graph's event output on two
 // inputs of one node -; the place an event took in the table keeps them in
@@ -553,7 +565,19 @@ struct BlockEvent {
   uint32_t rank = kRankOther;
   uint64_t sequence = 0;
   uint32_t arrival = 0;  // the place in the table before the sort
+  // Of a late one: the frames from the block start to its time, and its rank
+  // among those of the same time.
+  double due = 0;
+  uint32_t lateRank = 0;
   AudEvent event{};
+};
+
+// Where the time of an event, less the lead of its node, lies in a block: at an
+// offset, or `due` frames before its start; then the event goes to the start.
+struct Place {
+  uint32_t offset = 0;
+  bool isLate = false;
+  double due = 0;
 };
 
 struct EmittedEvent {
@@ -737,6 +761,9 @@ struct AudGraph {
   // Per-block scratch, sized by the configuration.
   std::vector<aud::Command> popped;
   uint32_t numPopped = 0;
+  // The parameters the block set by a call of their node.
+  std::vector<aud::ParamCommand> paramsSet;
+  uint32_t numParamsSet = 0;
   std::vector<aud::BlockEvent> blockEvents;
   uint32_t numBlockEvents = 0;
   uint64_t blockSerial = 0;  // counts the blocks of the realtime thread

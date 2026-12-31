@@ -1195,6 +1195,7 @@ AUD_EXPORT AudGraph* aud_graph_create(const AudGraphConfig* config) {
       std::make_unique<AudSpscQueue<AudGraphMessage>>(c.reply_capacity);
   graph->scheduler.init(c.scheduler_capacity);
   graph->popped.resize(c.max_events_per_block);
+  graph->paramsSet.resize(c.max_events_per_block);
   // The block's events: a budget of queued events, a budget of scheduled
   // ones, a budget of the event sources, the note offs of one full tracker
   // and the pedal offs of one release (ticket 26); what more a block's

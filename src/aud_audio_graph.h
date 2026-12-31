@@ -371,8 +371,9 @@ AUD_EXPORT int32_t aud_graph_fade_output(AudGraph* graph, int32_t audible);
 // [control] What aud_graph_fade_output asked for last: 1 audible, 0 silent.
 AUD_EXPORT int32_t aud_graph_output_audible(const AudGraph* graph);
 
-// [control] Stops rendering: running notes are closed, the transport stops
-// and the time filter resets. Returns when no render is in flight.
+// [control] Stops rendering: running notes are closed, notes that wait for a
+// node whose state was saved or loaded are taken out, the transport stops and
+// the time filter resets. Returns when no render is in flight.
 AUD_EXPORT int32_t aud_graph_stop(AudGraph* graph);
 
 // [control] The AUD_GRAPH_* state.
@@ -448,8 +449,10 @@ AUD_EXPORT uint32_t aud_graph_output_tail(AudGraph* graph);
 // the call so that no realtime call of it overlaps - a block rendered
 // meanwhile skips its process call and clears its outputs; its parameter
 // changes, events and transport resets wait for its next block, which gets
-// the events at its start in the order of their times. Not running, the call
-// goes straight through.
+// the events at its start in the order of their times. The notes among them are
+// taken out when the graph stops or prepares, or when a stop or a seek of the
+// transport resets the node: they never sound. Not running, the call goes
+// straight through.
 AUD_EXPORT int32_t aud_graph_node_save_state(AudGraph* graph, int32_t node,
                                              void* buffer, size_t capacity,
                                              size_t* size);
@@ -515,7 +518,9 @@ AUD_EXPORT uint32_t aud_graph_revision(AudGraph* graph);
 // Commands (interop-002)
 
 // [control, one producer] Enqueues a parameter change for the next block;
-// a node that has not rendered yet takes it at once. AUD_ERROR_QUEUE_FULL
+// a node that has not rendered yet takes it at once. Of two values the one set
+// last holds: it ends a ramp that began before, and it comes after an older
+// value that waited for the node or was sent as an event. AUD_ERROR_QUEUE_FULL
 // when the queue is full - nothing is dropped silently.
 AUD_EXPORT int32_t aud_graph_set_param(AudGraph* graph, int32_t node,
                                        uint32_t param, float value,
@@ -524,11 +529,13 @@ AUD_EXPORT int32_t aud_graph_set_param(AudGraph* graph, int32_t node,
 // [control, one producer] Enqueues an event for `node` at `at` (NULL means
 // the next block). The event's sample offset is ignored; its port names
 // the event input. An `id` above zero lets an event with a time be cancelled
-// while it waits. AUD_ERROR_LOOKAHEAD beyond the lookahead,
-// AUD_ERROR_CAPACITY when the scheduler is full - an event with a time holds
-// its place from the enqueue until it leaves the scheduler, so a burst within
-// one block cannot overrun it -, AUD_ERROR_STATE for a node that has not been
-// committed, AUD_ERROR_RETIRED for a removed node.
+// while it waits. An event whose time is past, or nearer than the lead of its
+// node, goes to the start of the next block, before those of the block and
+// among others like it in the order of their times. AUD_ERROR_LOOKAHEAD beyond
+// the lookahead, AUD_ERROR_CAPACITY when the scheduler is full - an event with a
+// time holds its place from the enqueue until it leaves the scheduler, so a
+// burst within one block cannot overrun it -, AUD_ERROR_STATE for a node that
+// has not been committed, AUD_ERROR_RETIRED for a removed node.
 AUD_EXPORT int32_t aud_graph_send_event(AudGraph* graph, int32_t node,
                                         const AudEvent* event,
                                         const AudTimestamp* at, uint32_t id);

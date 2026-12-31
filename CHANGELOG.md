@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.7.1 - 2026-12-31
+
+### Changed
+
+- Take out the notes that wait for a parked node when the graph stops or
+prepares, or when a stop or a seek of the transport resets the node
+
+### Fixed
+
+- Play late events in the order of their times, also those nearer than the lead
+of their node
+- Let the parameter value set last hold, also after a ramp, an event or a change
+that waited
+
 ## 1.7.0 - 2026-12-30
 
 ### Added

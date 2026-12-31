@@ -139,9 +139,10 @@ The engine behind `src/aud_audio_graph.h`, built on the contracts of
   or beat time, pre-delivery by the path latency, cancellation by id,
   range of ids or node of every event whose time has not come - one that is due in the
   very block that takes the call too -, late events played at the block
-  start or dropped, the events of one offset in the order they came -
-  note offs first, note ons last -, those of one render request too
-  (ticket 37), running notes tracked per event input and closed on
+  start in the order of their times or dropped, the events of one offset in
+  the order they came - note offs first, note ons last -, those of one
+  render request too (ticket 37), of two values of a parameter the one set
+  last, running notes tracked per event input and closed on
   retirement, stop and reset, when an event connection to their input is
   removed and when the control thread closes an input
   (`aud_graph_close_notes`), lossy taps, a notification thread that wakes
@@ -400,7 +401,8 @@ The C API `aud_host_*` runs a graph without Dart, as the plugin shells do
   sends to its event input to the host and take a freewheel flag.
 - `aud_graph_node_save_state` and `aud_graph_node_load_state` park a node
   of a running graph for the call; its events wait for its next block, in the
-  order of their times.
+  order of their times. A stop of the graph, or one that resets the node, takes
+  out the notes that wait.
 
 Dart wraps it as `AudHost`; `AudGraph` has `saveState`, `loadState`,
 `addAsset`, `assetPath`, `outputTail` and writes the state blobs into

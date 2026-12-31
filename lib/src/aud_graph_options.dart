@@ -78,7 +78,8 @@ class AudGraphOptions {
   /// How far ahead events may be scheduled; zero = 10 s.
   final Duration lookahead;
 
-  /// Whether late events are dropped instead of played at the block start.
+  /// Whether late events are dropped instead of played at the block start, in
+  /// the order of their times.
   final bool dropLateEvents;
 
   /// The messages that wait for their node (ticket 25); 0 = 256.

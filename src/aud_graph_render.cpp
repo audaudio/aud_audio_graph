@@ -208,6 +208,13 @@ uint32_t noteKey(const AudEvent& event) {
          (event.port & 0xff);
 }
 
+// Whether an event is a note on or a note off.
+bool isNote(const AudEvent& event) {
+  return event.type == AUD_EVENT_UMP &&
+         (aud_ump_is_note_on(event.words[0], event.words[1]) ||
+          aud_ump_is_note_off(event.words[0], event.words[1]));
+}
+
 // The rank of an event among the events of its node at one offset: a note
 // off before the rest, the rest before note ons, each rank in the order the
 // events came in (interop-002). A note off ranks first only when its pitch
@@ -219,9 +226,8 @@ uint32_t noteKey(const AudEvent& event) {
 // the block's note offs fill the table, the rest keep their order too.
 uint32_t rankOf(const AudGraph* graph, const AudEvent& event,
                 NodeInstance* instance) {
-  if (event.type != AUD_EVENT_UMP) return kRankOther;
+  if (!isNote(event)) return kRankOther;
   if (aud_ump_is_note_on(event.words[0], event.words[1])) return kRankNoteOn;
-  if (!aud_ump_is_note_off(event.words[0], event.words[1])) return kRankOther;
   if (instance->closedBlock != graph->blockSerial) {
     instance->closedNotes.count = 0;
     instance->closedBlock = graph->blockSerial;
@@ -233,24 +239,87 @@ uint32_t rankOf(const AudGraph* graph, const AudEvent& event,
   return instance->closedNotes.add(key) ? kRankNoteOff : kRankNoteOn;
 }
 
+// The rank of a late event among those of its time, the one an event of the
+// block would have. The first note off of a pitch is the first by time and not
+// the one that entered the table first: the one that was the first so far and
+// comes later belongs to a note on of this block.
+uint32_t lateRankOf(AudGraph* graph, const AudEvent& event, uint32_t node,
+                    NodeInstance* instance, double due, uint64_t sequence) {
+  const uint32_t rank = rankOf(graph, event, instance);
+  if (rank != kRankNoteOn || aud_ump_is_note_on(event.words[0], event.words[1]) ||
+      !instance->notes.contains(noteKey(event))) {
+    return rank;
+  }
+  for (uint32_t i = 0; i < graph->numBlockEvents; ++i) {
+    BlockEvent& entry = graph->blockEvents[i];
+    uint32_t* first = entry.rank == kRankLate ? &entry.lateRank : &entry.rank;
+    if (entry.node != node || *first != kRankNoteOff ||
+        !NoteTracker::isSame(noteKey(entry.event), noteKey(event))) {
+      continue;
+    }
+    if (entry.rank == kRankLate &&
+        (entry.due < due || (entry.due == due && entry.sequence < sequence))) {
+      return kRankNoteOn;
+    }
+    *first = kRankNoteOn;
+    return kRankNoteOff;
+  }
+  return kRankNoteOn;
+}
+
+// Whether an entry of the table comes before another one of its node at the
+// same offset. No two compare equal: the arrival breaks the ties, so events of
+// one sequence - every event of a render request has 0 - keep the order they
+// came in, e.g. a bank select before its program change (ticket 37).
+bool comesBefore(const BlockEvent& a, const BlockEvent& b) {
+  if (a.rank != b.rank) return a.rank < b.rank;
+  if (a.due != b.due) return a.due < b.due;
+  if (a.lateRank != b.lateRank) return a.lateRank < b.lateRank;
+  if (a.sequence != b.sequence) return a.sequence < b.sequence;
+  return a.arrival < b.arrival;
+}
+
+// Notes that an event of the block changes a parameter of a node.
+void markParam(const AudGraph* graph, NodeInstance* instance,
+               const AudEvent& event) {
+  if (event.type != AUD_EVENT_PARAM) return;
+  if (instance->changedBlock != graph->blockSerial) {
+    instance->changedParams = 0;
+    instance->changedBlock = graph->blockSerial;
+  }
+  instance->changedParams |= uint64_t{1} << (event.words[0] % 64);
+}
+
 // Whether the block's event table takes another event.
 bool blockHasRoom(const AudGraph* graph) {
   return graph->numBlockEvents < graph->blockEvents.size();
 }
 
+// Adds an event to the table. Its kind gives its rank, unless it waited, closes
+// what runs or is late: then `rank` says so.
 bool addBlockEvent(AudGraph* graph, uint32_t node, const AudEvent& event,
-                   uint32_t offset, uint64_t sequence, bool waited = false) {
+                   uint32_t offset, uint64_t sequence,
+                   uint32_t rank = kRankOther, double due = 0) {
   if (graph->numBlockEvents >= graph->blockEvents.size()) {
     graph->diagnostics.overflow += 1;
     graph->eventsDropped.fetch_add(1, std::memory_order_relaxed);
     releaseMessage(graph, event);
     return false;
   }
+  NodeInstance* instance = graph->current->nodes[node].instance;
+  markParam(graph, instance, event);
   BlockEvent& entry = graph->blockEvents[graph->numBlockEvents];
   entry.node = node;
-  // Also for one that waited: a note off among them closes its note.
-  entry.rank = rankOf(graph, event, graph->current->nodes[node].instance);
-  if (waited) entry.rank = kRankWaited;
+  entry.due = due;
+  entry.lateRank = 0;
+  if (rank == kRankLate) {
+    entry.lateRank = lateRankOf(graph, event, node, instance, due, sequence);
+  } else {
+    // Also for one that waited: a note off among them closes its note.
+    const uint32_t ofItsKind = rankOf(graph, event, instance);
+    if (rank == kRankOther) rank = ofItsKind;
+  }
+  entry.rank = rank;
   entry.sequence = sequence;
   entry.arrival = graph->numBlockEvents++;
   entry.event = event;
@@ -320,8 +389,15 @@ std::vector<EventRoute>::const_iterator firstRoute(const Program* program,
       });
 }
 
+// Adds an event to the table at the place its time gives it.
+void placeBlockEvent(AudGraph* graph, uint32_t node, const AudEvent& event,
+                     const Place& place, uint64_t sequence) {
+  addBlockEvent(graph, node, event, place.offset, sequence,
+                place.isLate ? kRankLate : kRankOther, place.due);
+}
+
 // Routes an event that leaves the graph's event output.
-void routeGraphEvent(AudGraph* graph, const AudEvent& event, uint32_t offset,
+void routeGraphEvent(AudGraph* graph, const AudEvent& event, const Place& place,
                      uint64_t sequence) {
   const Program* program = graph->current;
   if (program == nullptr) return;
@@ -330,15 +406,14 @@ void routeGraphEvent(AudGraph* graph, const AudEvent& event, uint32_t offset,
     if (route.toNode == kGraphTarget) {
       AudEvent routed = event;
       routed.port = route.toPort;
-      outputEvent(graph, AUD_GRAPH_NODE, routed, offset);
+      outputEvent(graph, AUD_GRAPH_NODE, routed, place.offset);
       continue;
     }
     AudEvent routed = event;
     routed.port = route.toPort;
-    addBlockEvent(graph, route.toNode, routed, offset, sequence);
+    placeBlockEvent(graph, route.toNode, routed, place, sequence);
   }
 }
-
 
 // Tracks the note of an event; false for a note on the tracker cannot
 // hold: it is not delivered, since it could never be closed (interop-002).
@@ -349,7 +424,10 @@ bool trackNote(AudGraph* graph, NodeInstance* instance, const AudEvent& event) {
   const uint32_t word0 = event.words[0];
   const uint32_t word1 = event.words[1];
   if (aud_ump_is_note_on(word0, word1)) {
-    if (instance->notes.add(noteKey(event))) return true;
+    if (instance->notes.add(noteKey(event))) {
+      instance->sounding.add(noteKey(event));
+      return true;
+    }
     if (instance->passesEvents) return true;
     graph->diagnostics.trackerFull += 1;
     graph->diagnostics.trackerFullNode = instance->handle;
@@ -358,6 +436,7 @@ bool trackNote(AudGraph* graph, NodeInstance* instance, const AudEvent& event) {
   }
   if (aud_ump_is_note_off(word0, word1)) {
     instance->notes.remove(noteKey(event));
+    instance->sounding.remove(noteKey(event));
   }
   return true;
 }
@@ -396,7 +475,7 @@ bool closeNotes(AudGraph* graph, NodeInstance* instance, uint32_t node,
     const bool closes = port == kEveryInput || (key & 0xff) == port;
     full = full || (closes && bounded && !blockHasRoom(graph));
     if (closes && !full) {
-      addBlockEvent(graph, node, noteOffOf(key), 0, 0);
+      addBlockEvent(graph, node, noteOffOf(key), 0, 0, kRankClosed);
     } else {
       notes.notes[kept++] = key;
     }
@@ -408,8 +487,7 @@ bool closeNotes(AudGraph* graph, NodeInstance* instance, uint32_t node,
 // The last note message of a key among the events a block has at its start.
 struct LastNote {
   uint32_t key = 0;
-  uint32_t rank = 0;
-  uint64_t sequence = 0;
+  const BlockEvent* entry = nullptr;
   bool isOn = false;
   // Whether the table ends the note that runs under this key: with its note
   // off, or with what waited, which comes before any note off made here.
@@ -426,26 +504,20 @@ uint32_t lastNotesAt(const AudGraph* graph, uint32_t node, uint32_t input,
     const BlockEvent& entry = graph->blockEvents[i];
     const AudEvent& event = entry.event;
     if (entry.node != node || event.port != input ||
-        event.sample_offset != 0 || event.type != AUD_EVENT_UMP) {
+        event.sample_offset != 0 || !isNote(event)) {
       continue;
     }
     const bool isOn = aud_ump_is_note_on(event.words[0], event.words[1]);
-    if (!isOn && !aud_ump_is_note_off(event.words[0], event.words[1])) continue;
     const uint32_t key = noteKey(event);
     uint32_t k = 0;
     while (k < count && !NoteTracker::isSame(last[k].key, key)) ++k;
     if (k == NoteTracker::kCapacity) continue;
-    const bool endsRunning = entry.rank == kRankWaited ||
-                             entry.rank == kRankNoteOff ||
-                             (k < count && last[k].endsRunning);
+    const bool endsRunning =
+        entry.rank <= kRankClosed || entry.rank == kRankNoteOff ||
+        (entry.rank == kRankLate && !isOn) || (k < count && last[k].endsRunning);
     if (k < count) last[k].endsRunning = endsRunning;
-    // Of two with the same rank and sequence the later one in the table wins.
-    if (k < count && (entry.rank < last[k].rank ||
-                      (entry.rank == last[k].rank &&
-                       entry.sequence < last[k].sequence))) {
-      continue;
-    }
-    last[k] = {key, entry.rank, entry.sequence, isOn, endsRunning};
+    if (k < count && comesBefore(entry, *last[k].entry)) continue;
+    last[k] = {key, &entry, isOn, endsRunning};
     count = std::max(count, k + 1);
   }
   return count;
@@ -466,7 +538,7 @@ bool closeInput(AudGraph* graph, NodeInstance* instance, uint32_t input,
   LastNote last[NoteTracker::kCapacity];
   const uint32_t count = lastNotesAt(graph, node, input, last);
   const auto goesOn = [bounded](const LastNote& note) {
-    return bounded && note.isOn && note.rank != kRankWaited;
+    return bounded && note.isOn && note.entry->rank != kRankWaited;
   };
   NoteTracker& notes = instance->notes;
   // A running note the block ends already needs no second note off. One that is
@@ -479,7 +551,8 @@ bool closeInput(AudGraph* graph, NodeInstance* instance, uint32_t input,
   for (uint32_t i = 0; i < count; ++i) {
     if (!last[i].isOn || goesOn(last[i])) continue;
     if (bounded && !blockHasRoom(graph)) return false;
-    addBlockEvent(graph, node, noteOffOf(last[i].key), 0, last[i].sequence);
+    addBlockEvent(graph, node, noteOffOf(last[i].key), 0,
+                  last[i].entry->sequence);
   }
   return true;
 }
@@ -517,11 +590,43 @@ void closePassedNotes(AudGraph* graph, NodeInstance* instance, uint32_t node) {
   }
   passed.count = 0;
   instance->notes.count = 0;
+  instance->sounding.count = 0;
+}
+
+// Whether an instance can take events in this block.
+bool acceptsEvents(const NodeInstance* instance) {
+  return instance->rtIndex != UINT32_MAX && !instance->rtDone &&
+         !instance->rtRetired;
+}
+
+// Takes the notes out of the table that waited for a node: what came before a
+// stop or a reset does not sound after it. The tracker goes back to what the
+// node holds, for the note off of a running note may have waited too.
+// Controllers and parameters stay. Once in a block: a second reset finds none.
+void takeOutWaitingNotes(AudGraph* graph, NodeInstance* instance, uint32_t node) {
+  if (instance->takenOutBlock == graph->blockSerial) return;
+  instance->takenOutBlock = graph->blockSerial;
+  uint32_t kept = 0;
+  for (uint32_t i = 0; i < graph->numBlockEvents; ++i) {
+    const BlockEvent& entry = graph->blockEvents[i];
+    if (entry.node == node && entry.rank == kRankWaited && isNote(entry.event)) {
+      instance->closedNotes.remove(noteKey(entry.event));
+      continue;
+    }
+    graph->blockEvents[kept] = entry;
+    graph->blockEvents[kept].arrival = kept;
+    kept += 1;
+  }
+  graph->numBlockEvents = kept;
+  instance->notes = instance->sounding;
 }
 
 // Closes the notes of a node for a stop, a prepare or a reset: its own, or
 // those a node that passes its events on handed out of the graph.
 void closeHeldNotes(AudGraph* graph, NodeInstance* instance, uint32_t node) {
+  if (instance->rtParked && acceptsEvents(instance)) {
+    takeOutWaitingNotes(graph, instance, node);
+  }
   if (instance->passesEvents) {
     closePassedNotes(graph, instance, node);
   } else {
@@ -991,13 +1096,40 @@ int64_t keyOf(const AudGraph* graph, const AudTimestamp& at, uint32_t lead) {
   }
 }
 
-// Resolves a timestamp to an offset of the block, `lead` frames early.
+// The frames from the start of a block to a time before it, a negative number:
+// it orders times of different domains. The distance of a beat is that at the
+// tempo of the block, so after a seek or a change of the tempo it is an
+// estimate; beats among each other keep their order.
+double dueFrames(const AudTransportSnapshot& snapshot, const AudTimestamp& at) {
+  const AudStreamTime& time = snapshot.time;
+  if (at.domain == AUD_TIME_SAMPLE) {
+    return static_cast<double>(at.value - time.sample_position);
+  }
+  if (at.domain == AUD_TIME_HOST) {
+    return static_cast<double>(at.value - time.host_time_ns) * time.sample_rate /
+           1e9;
+  }
+  for (uint32_t i = 0; i < snapshot.num_segments; ++i) {
+    const AudTransportSegment& segment = snapshot.segments[i];
+    if (!(segment.flags & AUD_SEGMENT_PLAYING)) continue;
+    return aud_beats_from_ticks(at.value - segment.beat) * 60 *
+           time.sample_rate / segment.tempo;
+  }
+  return 0;
+}
+
+// Resolves a timestamp to its place in the block, `lead` frames early.
 int32_t resolveLead(AudGraph* graph, const AudTimestamp& at, uint32_t lead,
-                    uint32_t* offset) {
+                    Place* place) {
+  *place = Place{};
   int64_t resolved = 0;
   if (lead == 0) {
     const int32_t result = aud_transport_resolve(&graph->snapshot, &at, &resolved);
-    *offset = static_cast<uint32_t>(resolved);
+    if (result == AUD_ERROR_LATE) {
+      *place = {0, true, dueFrames(graph->snapshot, at)};
+    } else {
+      place->offset = static_cast<uint32_t>(resolved);
+    }
     return result;
   }
   AudTransportSegment segments[kMaxSegments];
@@ -1013,18 +1145,15 @@ int32_t resolveLead(AudGraph* graph, const AudTimestamp& at, uint32_t lead,
       std::llround(static_cast<double>(lead) * nsPerSample(graph)));
   const int32_t result = aud_transport_resolve(&shifted, &at, &resolved);
   if (result == AUD_OK) {
-    *offset = static_cast<uint32_t>(resolved);
+    place->offset = static_cast<uint32_t>(resolved);
     return AUD_OK;
   }
   if (result != AUD_ERROR_LATE) return result;
+  *place = {0, true, dueFrames(shifted, at)};
   // Too close to be pre-delivered in full: as early as possible, unless
   // the time itself has passed.
   const int32_t plain = aud_transport_resolve(&graph->snapshot, &at, &resolved);
-  if (plain == AUD_OK || plain == AUD_PENDING) {
-    *offset = 0;
-    return AUD_OK;
-  }
-  return plain;
+  return plain == AUD_PENDING ? AUD_OK : plain;
 }
 
 uint32_t leadOf(const AudGraph* graph, const NodeInstance* instance,
@@ -1033,23 +1162,19 @@ uint32_t leadOf(const AudGraph* graph, const NodeInstance* instance,
   return graph->current->nodes[instance->rtIndex].lead;
 }
 
-// Whether an instance can take events in this block.
-bool acceptsEvents(const NodeInstance* instance) {
-  return instance->rtIndex != UINT32_MAX && !instance->rtDone &&
-         !instance->rtRetired;
-}
-
 void deliverNow(AudGraph* graph, NodeInstance* instance, const AudEvent& event,
-                uint32_t offset, uint64_t sequence) {
+                const Place& place, uint64_t sequence) {
   if (instance == nullptr) {
-    routeGraphEvent(graph, event, offset, sequence);
+    routeGraphEvent(graph, event, place, sequence);
     return;
   }
-  addBlockEvent(graph, instance->rtIndex, event, offset, sequence);
+  placeBlockEvent(graph, instance->rtIndex, event, place, sequence);
 }
 
-void dropLate(AudGraph* graph, NodeInstance* instance, const AudEvent& event,
-              uint64_t sequence) {
+// A late event plays at the block start, or not at all when the graph drops
+// late ones.
+void deliverLate(AudGraph* graph, NodeInstance* instance, const AudEvent& event,
+                 const Place& place, uint64_t sequence) {
   graph->diagnostics.late += 1;
   if (graph->config.flags & AUD_GRAPH_DROP_LATE_EVENTS) {
     graph->eventsDropped.fetch_add(1, std::memory_order_relaxed);
@@ -1057,7 +1182,7 @@ void dropLate(AudGraph* graph, NodeInstance* instance, const AudEvent& event,
     return;
   }
   graph->eventsLate.fetch_add(1, std::memory_order_relaxed);
-  deliverNow(graph, instance, event, 0, sequence);
+  deliverNow(graph, instance, event, place, sequence);
 }
 
 // Places an event of the queue: into the block, into the scheduler, or
@@ -1071,18 +1196,18 @@ bool deliverEvent(AudGraph* graph, const Command& command) {
     return false;
   }
   if (command.at.domain == AUD_TIME_IMMEDIATE) {
-    deliverNow(graph, instance, command.event, 0, command.sequence);
+    deliverNow(graph, instance, command.event, Place{}, command.sequence);
     return false;
   }
   const uint32_t lead = leadOf(graph, instance, command.event);
-  uint32_t offset = 0;
-  const int32_t result = resolveLead(graph, command.at, lead, &offset);
+  Place place;
+  const int32_t result = resolveLead(graph, command.at, lead, &place);
   if (result == AUD_OK) {
-    deliverNow(graph, instance, command.event, offset, command.sequence);
+    deliverNow(graph, instance, command.event, place, command.sequence);
     return false;
   }
   if (result == AUD_ERROR_LATE) {
-    dropLate(graph, instance, command.event, command.sequence);
+    deliverLate(graph, instance, command.event, place, command.sequence);
     return false;
   }
   if (result == AUD_ERROR_INVALID_ARGUMENT) {
@@ -1137,8 +1262,8 @@ void popScheduled(AudGraph* graph) {
         continue;
       }
       const uint32_t lead = leadOf(graph, instance, event.event);
-      uint32_t offset = 0;
-      const int32_t result = resolveLead(graph, event.at, lead, &offset);
+      Place place;
+      const int32_t result = resolveLead(graph, event.at, lead, &place);
       if (result == AUD_PENDING || result == AUD_ERROR_UNSUPPORTED) break;
       const ScheduledEvent copy = event;
       scheduler.pop(domain);
@@ -1146,9 +1271,9 @@ void popScheduled(AudGraph* graph) {
       releaseScheduled(graph, 1);
       budget -= 1;
       if (result == AUD_OK) {
-        deliverNow(graph, copy.instance, copy.event, offset, copy.sequence);
+        deliverNow(graph, copy.instance, copy.event, place, copy.sequence);
       } else if (result == AUD_ERROR_LATE) {
-        dropLate(graph, copy.instance, copy.event, copy.sequence);
+        deliverLate(graph, copy.instance, copy.event, place, copy.sequence);
       } else {
         graph->eventsDropped.fetch_add(1, std::memory_order_relaxed);
         releaseMessage(graph, copy.event);
@@ -1236,7 +1361,9 @@ int32_t fixedOffset(AudGraph* graph, const AudEventSource* source,
   at.struct_size = sizeof(AudTimestamp);
   at.domain = AUD_TIME_HOST;
   at.value = packet.timestampNs + source->latencyNs.load(std::memory_order_relaxed);
-  const int32_t result = resolveLead(graph, at, lead, offset);
+  Place place;
+  const int32_t result = resolveLead(graph, at, lead, &place);
+  *offset = place.offset;
   if (result == AUD_OK) return AUD_OK;
   if (result == AUD_PENDING) return AUD_PENDING;
   // Late, or a time the snapshot cannot resolve: the block start.
@@ -1472,6 +1599,14 @@ void handleTransportRequest(AudGraph* graph, const AudTransportRequest& request)
   graph->diagnostics.transportRefused += 1;
 }
 
+// Adds a change of a parameter to the block, at its start.
+void addParamEvent(AudGraph* graph, const ParamCommand& command) {
+  addBlockEvent(graph, command.instance->rtIndex,
+                aud_event_param(command.param, command.value,
+                                command.rampFrames, 0),
+                0, command.sequence);
+}
+
 void drainParams(AudGraph* graph) {
   uint32_t budget = graph->config.max_events_per_block;
   ParamCommand command;
@@ -1489,17 +1624,45 @@ void drainParams(AudGraph* graph) {
         !instance->parked.load(std::memory_order_seq_cst)) {
       instance->descriptor->vtable->set_param(instance->instance, command.param,
                                               command.value);
+      graph->paramsSet[graph->numParamsSet++] = command;
     } else {
       // A ramp, or a node parked for a state call: the change travels as an
       // event of the block, postponed with the node's other events.
-      addBlockEvent(graph, instance->rtIndex,
-                    aud_event_param(command.param, command.value,
-                                    command.rampFrames, 0),
-                    0, command.sequence);
+      addParamEvent(graph, command);
     }
     graph->paramsApplied.fetch_add(1, std::memory_order_relaxed);
   }
   graph->poppedSequence.store(popped, std::memory_order_release);
+}
+
+// Whether an event that changes a parameter is still on its way to its node:
+// in the block's table, or in the buffer of a node with a fixed block.
+bool awaitsParam(const AudGraph* graph, const NodeInstance* instance,
+                 uint32_t param) {
+  if (instance->changedBlock == graph->blockSerial &&
+      (instance->changedParams >> (param % 64) & 1) != 0) {
+    return true;
+  }
+  if (instance->wrapper == nullptr) return false;
+  const AudEvent* events = instance->wrapper->events.data();
+  return std::any_of(events, events + instance->wrapper->numEvents,
+                     [param](const AudEvent& event) {
+                       return event.type == AUD_EVENT_PARAM &&
+                              event.words[0] == param;
+                     });
+}
+
+// Sends the parameters the block set by a call once more, as events, where an
+// event for the same parameter follows the call: a ramp, a change that waited
+// for a parked node, one that is late. The sort puts each in its place, so
+// that the value set last holds.
+void repeatParams(AudGraph* graph) {
+  for (uint32_t i = 0; i < graph->numParamsSet; ++i) {
+    const ParamCommand& command = graph->paramsSet[i];
+    if (awaitsParam(graph, command.instance, command.param)) {
+      addParamEvent(graph, command);
+    }
+  }
 }
 
 // Pops the commands of the block: transport requests apply at once so
@@ -1526,7 +1689,8 @@ void drainCommands(AudGraph* graph) {
 // control thread reset the nodes while no block rendered, the note offs
 // reach them at the start of the first block after the restart. Every
 // node closes its own notes, a node that passes its events on only those
-// it handed out of the graph (ticket 37).
+// it handed out of the graph (ticket 37). The notes that waited for a parked
+// node are taken out.
 void closePendingNotes(AudGraph* graph) {
   if (!graph->closeNotesPending) return;
   graph->closeNotesPending = false;
@@ -1551,7 +1715,8 @@ void deliverDeferred(AudGraph* graph) {
       releaseMessage(graph, deferred.event);
       continue;
     }
-    addBlockEvent(graph, deferred.instance->rtIndex, deferred.event, 0, 0, true);
+    addBlockEvent(graph, deferred.instance->rtIndex, deferred.event, 0, 0,
+                  kRankWaited);
   }
 }
 
@@ -1583,7 +1748,7 @@ void takeBackPopped(AudGraph* graph) {
 // more; other connections into the same input begin again with their next
 // note on, because the tracker knows the input and not who plays it. It runs
 // behind the postponed events of parked nodes, which may hold a note on that
-// came over the connection.
+// came over the connection, and behind a reset, which takes that one out.
 void closeDisconnected(AudGraph* graph) {
   const Program* program = graph->current;
   if (program == nullptr || program->revision == graph->closedRevision) return;
@@ -1618,11 +1783,9 @@ void deliverPopped(AudGraph* graph) {
   }
 }
 
-// Sorts the table by node, offset, rank and sequence. std::sort is not
-// stable and std::stable_sort may allocate, so the arrival breaks the
-// ties: no two entries compare equal, and events of one sequence - every
-// event of a render request has 0 - keep the order they came in, e.g. a
-// bank select before its program change (ticket 37).
+// Sorts the table by node and offset, and what stands at one offset with
+// comesBefore. std::sort is not stable and std::stable_sort may allocate; no
+// two entries compare equal, so it need not be.
 void sortBlockEvents(AudGraph* graph) {
   BlockEvent* begin = graph->blockEvents.data();
   std::sort(begin, begin + graph->numBlockEvents,
@@ -1631,9 +1794,7 @@ void sortBlockEvents(AudGraph* graph) {
               if (a.event.sample_offset != b.event.sample_offset) {
                 return a.event.sample_offset < b.event.sample_offset;
               }
-              if (a.rank != b.rank) return a.rank < b.rank;
-              if (a.sequence != b.sequence) return a.sequence < b.sequence;
-              return a.arrival < b.arrival;
+              return comesBefore(a, b);
             });
   const Program* program = graph->current;
   const uint32_t nodes = program == nullptr
@@ -2087,6 +2248,7 @@ void resetScratch(AudGraph* graph) {
   graph->blockSerial += 1;
   graph->numEmitted = 0;
   graph->numPopped = 0;
+  graph->numParamsSet = 0;
   graph->diagnostics = BlockDiagnostics{};
   graph->blockNotified = false;
   graph->pendingSeek = false;
@@ -2548,21 +2710,22 @@ int32_t renderBlock(AudGraph* graph,
     notify(graph, n);
     graph->stateObserved = true;
   }
-  closePendingNotes(graph);
   deliverDeferred(graph);
-  closeDisconnected(graph);
+  closePendingNotes(graph);
   drainParams(graph);
   drainCommands(graph);
   captureTransport(graph, request);
   applyTransportResets(graph);
+  closeDisconnected(graph);
   deliverPopped(graph);
   popScheduled(graph);
+  repeatParams(graph);
   drainSources(graph);
   for (uint32_t i = 0; i < request->num_events; ++i) {
     const AudEvent& event = request->events[i];
     // Only the engine creates message events (osc-002).
     if (event.type == AUD_EVENT_MESSAGE) continue;
-    routeGraphEvent(graph, event, std::min(event.sample_offset, frames - 1), 0);
+    routeGraphEvent(graph, event, {std::min(event.sample_offset, frames - 1)}, 0);
   }
   sortBlockEvents(graph);
   // A program compiled for a smaller block would overflow its buffers; a
