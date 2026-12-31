@@ -515,7 +515,9 @@ AUD_EXPORT uint32_t aud_graph_revision(AudGraph* graph);
 // Commands (interop-002)
 
 // [control, one producer] Enqueues a parameter change for the next block;
-// a node that has not rendered yet takes it at once. AUD_ERROR_QUEUE_FULL
+// a node that has not rendered yet takes it at once. Of two values the one set
+// last holds: it ends a ramp that began before, and it comes after an older
+// value that waited for the node or was sent as an event. AUD_ERROR_QUEUE_FULL
 // when the queue is full - nothing is dropped silently.
 AUD_EXPORT int32_t aud_graph_set_param(AudGraph* graph, int32_t node,
                                        uint32_t param, float value,

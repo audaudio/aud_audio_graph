@@ -233,6 +233,17 @@ uint32_t rankOf(const AudGraph* graph, const AudEvent& event,
   return instance->closedNotes.add(key) ? kRankNoteOff : kRankNoteOn;
 }
 
+// Notes that an event of the block changes a parameter of a node.
+void markParam(const AudGraph* graph, NodeInstance* instance,
+               const AudEvent& event) {
+  if (event.type != AUD_EVENT_PARAM) return;
+  if (instance->changedBlock != graph->blockSerial) {
+    instance->changedParams = 0;
+    instance->changedBlock = graph->blockSerial;
+  }
+  instance->changedParams |= uint64_t{1} << (event.words[0] % 64);
+}
+
 // Whether the block's event table takes another event.
 bool blockHasRoom(const AudGraph* graph) {
   return graph->numBlockEvents < graph->blockEvents.size();
@@ -246,10 +257,12 @@ bool addBlockEvent(AudGraph* graph, uint32_t node, const AudEvent& event,
     releaseMessage(graph, event);
     return false;
   }
+  NodeInstance* instance = graph->current->nodes[node].instance;
+  markParam(graph, instance, event);
   BlockEvent& entry = graph->blockEvents[graph->numBlockEvents];
   entry.node = node;
   // Also for one that waited: a note off among them closes its note.
-  entry.rank = rankOf(graph, event, graph->current->nodes[node].instance);
+  entry.rank = rankOf(graph, event, instance);
   if (waited) entry.rank = kRankWaited;
   entry.sequence = sequence;
   entry.arrival = graph->numBlockEvents++;
@@ -1472,6 +1485,14 @@ void handleTransportRequest(AudGraph* graph, const AudTransportRequest& request)
   graph->diagnostics.transportRefused += 1;
 }
 
+// Adds a change of a parameter to the block, at its start.
+void addParamEvent(AudGraph* graph, const ParamCommand& command) {
+  addBlockEvent(graph, command.instance->rtIndex,
+                aud_event_param(command.param, command.value,
+                                command.rampFrames, 0),
+                0, command.sequence);
+}
+
 void drainParams(AudGraph* graph) {
   uint32_t budget = graph->config.max_events_per_block;
   ParamCommand command;
@@ -1489,17 +1510,45 @@ void drainParams(AudGraph* graph) {
         !instance->parked.load(std::memory_order_seq_cst)) {
       instance->descriptor->vtable->set_param(instance->instance, command.param,
                                               command.value);
+      graph->paramsSet[graph->numParamsSet++] = command;
     } else {
       // A ramp, or a node parked for a state call: the change travels as an
       // event of the block, postponed with the node's other events.
-      addBlockEvent(graph, instance->rtIndex,
-                    aud_event_param(command.param, command.value,
-                                    command.rampFrames, 0),
-                    0, command.sequence);
+      addParamEvent(graph, command);
     }
     graph->paramsApplied.fetch_add(1, std::memory_order_relaxed);
   }
   graph->poppedSequence.store(popped, std::memory_order_release);
+}
+
+// Whether an event that changes a parameter is still on its way to its node:
+// in the block's table, or in the buffer of a node with a fixed block.
+bool awaitsParam(const AudGraph* graph, const NodeInstance* instance,
+                 uint32_t param) {
+  if (instance->changedBlock == graph->blockSerial &&
+      (instance->changedParams >> (param % 64) & 1) != 0) {
+    return true;
+  }
+  if (instance->wrapper == nullptr) return false;
+  const AudEvent* events = instance->wrapper->events.data();
+  return std::any_of(events, events + instance->wrapper->numEvents,
+                     [param](const AudEvent& event) {
+                       return event.type == AUD_EVENT_PARAM &&
+                              event.words[0] == param;
+                     });
+}
+
+// Sends the parameters the block set by a call once more, as events, where an
+// event for the same parameter follows the call: a ramp, a change that waited
+// for a parked node, one that is late. The sort puts each in its place, so
+// that the value set last holds.
+void repeatParams(AudGraph* graph) {
+  for (uint32_t i = 0; i < graph->numParamsSet; ++i) {
+    const ParamCommand& command = graph->paramsSet[i];
+    if (awaitsParam(graph, command.instance, command.param)) {
+      addParamEvent(graph, command);
+    }
+  }
 }
 
 // Pops the commands of the block: transport requests apply at once so
@@ -2087,6 +2136,7 @@ void resetScratch(AudGraph* graph) {
   graph->blockSerial += 1;
   graph->numEmitted = 0;
   graph->numPopped = 0;
+  graph->numParamsSet = 0;
   graph->diagnostics = BlockDiagnostics{};
   graph->blockNotified = false;
   graph->pendingSeek = false;
@@ -2557,6 +2607,7 @@ int32_t renderBlock(AudGraph* graph,
   applyTransportResets(graph);
   deliverPopped(graph);
   popScheduled(graph);
+  repeatParams(graph);
   drainSources(graph);
   for (uint32_t i = 0; i < request->num_events; ++i) {
     const AudEvent& event = request->events[i];

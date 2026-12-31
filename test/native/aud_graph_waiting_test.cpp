@@ -451,3 +451,129 @@ AUD_TEST(a_release_of_what_waits_goes_on_when_the_table_has_room) {
     AUD_CHECK(p.f.stats().events_dropped == 0);
   }
 }
+
+// ############################################################################
+// Of two values of a parameter the one set last holds
+
+namespace {
+
+// A running node with two parameters, `a` and `b`.
+struct ParamFixture {
+  Fixture f;
+  int32_t node;
+
+  explicit ParamFixture(const AudNodeDescriptor* type = &kPresetDescriptor)
+      : node(nodeOf(type)) {
+    f.commit([&] { f.connect(node, AUD_GRAPH_NODE); });
+    aud_graph_start(f.graph);
+    f.render(64);
+  }
+
+  int32_t nodeOf(const AudNodeDescriptor* type) {
+    const AudHostApi* host = aud_graph_host_api(f.graph);
+    if (type != &kPresetDescriptor) host->register_node_type(host->host, type);
+    return f.node(type->type_id);
+  }
+
+  void set(uint32_t param, float value, uint32_t ramp = 0) {
+    AUD_CHECK(aud_graph_set_param(f.graph, node, param, value, ramp) == AUD_OK);
+  }
+
+  void send(const AudEvent& event, const AudTimestamp* at = nullptr) {
+    AUD_CHECK(aud_graph_send_event(f.graph, node, &event, at, 0) == AUD_OK);
+  }
+
+  // Renders two blocks and returns the value of `a`.
+  float a() {
+    f.render(64);
+    f.render(64);
+    return g_lastPreset->a;
+  }
+};
+
+}  // namespace
+
+AUD_TEST(a_param_set_after_a_state_call_holds) {
+  ParkedFixture p;
+  const auto set = [&](uint32_t param, float value) {
+    AUD_CHECK(aud_graph_set_param(p.f.graph, p.node, param, value, 0) == AUD_OK);
+  };
+  p.whileParked([&] {
+    set(0, 0.25f);
+    p.f.render(64);
+  });
+  set(0, 0.75f);
+  p.f.render(64);
+  AUD_CHECK_NEAR(g_lastPreset->a, 0.75, 1e-6);
+  // Over several blocks of one state call, and the last two of them after it.
+  p.whileParked([&] {
+    for (int i = 1; i < 4; ++i) {
+      set(0, 0.1f * static_cast<float>(i));
+      p.f.render(64);
+    }
+  });
+  set(0, 0.5f);
+  set(0, 0.6f);
+  p.f.render(64);
+  AUD_CHECK_NEAR(g_lastPreset->a, 0.6, 1e-6);
+  // A parameter nothing waits for is set as ever, without an event.
+  p.whileParked([&] {
+    set(0, 0.25f);
+    p.f.render(64);
+  });
+  const uint32_t before = g_lastPreset->events;
+  set(1, 5);
+  p.f.render(64);
+  AUD_CHECK_NEAR(g_lastPreset->a, 0.25, 1e-6);
+  AUD_CHECK_NEAR(g_lastPreset->b, 5, 1e-6);
+  AUD_CHECK(g_lastPreset->events == before + 1);
+}
+
+AUD_TEST(a_param_set_after_a_ramp_ends_the_ramp) {
+  ParamFixture p;
+  p.set(0, 0.25f, 64);
+  p.set(0, 0.75f);
+  AUD_CHECK_NEAR(p.a(), 0.75, 1e-6);
+  // The other way round the ramp holds, between two values the last one.
+  p.set(0, 0.75f);
+  p.set(0, 0.25f, 64);
+  AUD_CHECK_NEAR(p.a(), 0.25, 1e-6);
+  p.set(0, 0.1f);
+  p.set(0, 0.2f, 64);
+  p.set(0, 0.3f);
+  AUD_CHECK_NEAR(p.a(), 0.3, 1e-6);
+}
+
+AUD_TEST(a_param_set_after_one_sent_as_an_event_holds) {
+  ParamFixture p;
+  p.send(aud_event_param(0, 0.25f, 0, 0));
+  p.set(0, 0.75f);
+  AUD_CHECK_NEAR(p.a(), 0.75, 1e-6);
+  p.set(0, 0.75f);
+  p.send(aud_event_param(0, 0.25f, 0, 0));
+  AUD_CHECK_NEAR(p.a(), 0.25, 1e-6);
+  // An event for a later sample of the block comes after what is set now.
+  const AudTimestamp later = atSample(aud_graph_sample_position(p.f.graph) + 9);
+  p.send(aud_event_param(0, 0.5f, 0, 0), &later);
+  p.set(0, 0.75f);
+  AUD_CHECK_NEAR(p.a(), 0.5, 1e-6);
+  // One that is late comes before it.
+  const AudTimestamp late = atSample(1);
+  p.send(aud_event_param(0, 0.5f, 0, 0), &late);
+  p.set(0, 0.75f);
+  AUD_CHECK_NEAR(p.a(), 0.75, 1e-6);
+}
+
+AUD_TEST(a_param_set_while_a_fixed_block_fills_holds) {
+  // The events of a node with a fixed block wait until the block is full.
+  static AudNodeDescriptor fixed = kPresetDescriptor;
+  fixed.type_id = "aud.test.fixed_preset";
+  fixed.capabilities &= ~static_cast<uint32_t>(AUD_NODE_CAP_VARIABLE_BLOCK);
+  ParamFixture p(&fixed);
+  p.set(0, 0.25f, 16);
+  p.f.render(64);
+  p.set(0, 0.75f);
+  for (int i = 0; i < 8; ++i) p.f.render(64);
+  AUD_CHECK(g_lastPreset->calls > 0);
+  AUD_CHECK_NEAR(g_lastPreset->a, 0.75, 1e-6);
+}

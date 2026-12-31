@@ -316,6 +316,10 @@ struct NodeInstance {
   // pitch (rankOf).
   NoteTracker closedNotes;
   uint64_t closedBlock = UINT64_MAX;
+  // The parameters the events of the block `changedBlock` change, a bit for
+  // each index modulo 64.
+  uint64_t changedParams = 0;
+  uint64_t changedBlock = UINT64_MAX;
   // The notes a node that passes its events on handed out of the graph,
   // each with the output it left on in the port of its key (ticket 37).
   NoteTracker passedNotes;
@@ -737,6 +741,9 @@ struct AudGraph {
   // Per-block scratch, sized by the configuration.
   std::vector<aud::Command> popped;
   uint32_t numPopped = 0;
+  // The parameters the block set by a call of their node.
+  std::vector<aud::ParamCommand> paramsSet;
+  uint32_t numParamsSet = 0;
   std::vector<aud::BlockEvent> blockEvents;
   uint32_t numBlockEvents = 0;
   uint64_t blockSerial = 0;  // counts the blocks of the realtime thread

@@ -243,7 +243,8 @@ abstract interface class AudGraph implements AudGraphClient {
 
   /// Sets a parameter of [node]: [param] is its index or its id. An
   /// immediate [at] takes the parameter queue, any other time travels as a
-  /// parameter event; [rampFrames] ramps the change.
+  /// parameter event; [rampFrames] ramps the change. Of two values the one set
+  /// last holds, also when the older one is a ramp.
   @override
   void setParam(
     AudNode node,
