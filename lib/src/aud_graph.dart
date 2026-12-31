@@ -443,7 +443,8 @@ abstract interface class AudGraph implements AudGraphClient {
   /// What [fadeOutput] was asked for last; a graph starts audible.
   bool get outputAudible;
 
-  /// Stops rendering: running notes are closed, the transport stops.
+  /// Stops rendering: running notes are closed, notes that wait for a node
+  /// whose state was saved or loaded never sound, the transport stops.
   void stop();
 
   /// Destroys the graph and every instance; the stream has to be stopped.

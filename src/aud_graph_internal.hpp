@@ -746,6 +746,7 @@ struct AudGraph {
   uint32_t numParamsSet = 0;
   std::vector<aud::BlockEvent> blockEvents;
   uint32_t numBlockEvents = 0;
+  bool bringsWaited = false;  // the table got events that waited
   uint64_t blockSerial = 0;  // counts the blocks of the realtime thread
   std::vector<AudEvent> nodeEvents;
   std::vector<aud::EmittedEvent> emitted;

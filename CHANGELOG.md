@@ -5,6 +5,9 @@
 ### Changed
 
 - Let the parameter value set last hold
+- Take out the notes that wait when the graph stops
+
+A stop or a seek of the transport takes them out too
 
 ## 1.7.0 - 2026-12-30
 

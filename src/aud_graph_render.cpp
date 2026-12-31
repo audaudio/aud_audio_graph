@@ -208,6 +208,13 @@ uint32_t noteKey(const AudEvent& event) {
          (event.port & 0xff);
 }
 
+// Whether an event is a note on or a note off.
+bool isNote(const AudEvent& event) {
+  return event.type == AUD_EVENT_UMP &&
+         (aud_ump_is_note_on(event.words[0], event.words[1]) ||
+          aud_ump_is_note_off(event.words[0], event.words[1]));
+}
+
 // The rank of an event among the events of its node at one offset: a note
 // off before the rest, the rest before note ons, each rank in the order the
 // events came in (interop-002). A note off ranks first only when its pitch
@@ -530,6 +537,27 @@ void closePassedNotes(AudGraph* graph, NodeInstance* instance, uint32_t node) {
   }
   passed.count = 0;
   instance->notes.count = 0;
+}
+
+// Takes the notes out of the table that waited for the nodes `resets` names:
+// what came before a stop or a reset does not sound after it, and the note offs
+// are those of notes the tracker closes. Controllers and parameters stay.
+template <typename Resets>
+void takeOutWaitingNotes(AudGraph* graph, const Resets& resets) {
+  if (!graph->bringsWaited) return;
+  uint32_t kept = 0;
+  for (uint32_t i = 0; i < graph->numBlockEvents; ++i) {
+    const BlockEvent& entry = graph->blockEvents[i];
+    const ProgramNode& node = graph->current->nodes[entry.node];
+    if (entry.rank == kRankWaited && isNote(entry.event) && resets(node)) {
+      node.instance->closedNotes.remove(noteKey(entry.event));
+      continue;
+    }
+    graph->blockEvents[kept] = entry;
+    graph->blockEvents[kept].arrival = kept;
+    kept += 1;
+  }
+  graph->numBlockEvents = kept;
 }
 
 // Closes the notes of a node for a stop, a prepare or a reset: its own, or
@@ -943,6 +971,16 @@ void publishTransport(AudGraph* graph, uint32_t frames) {
   graph->publishedLoopEnd.store(last.loop_end, std::memory_order_release);
 }
 
+// The reason a node is reset for when the transport stops or seeks, kNoReset
+// when it did not ask for it.
+uint32_t resetReason(const ProgramNode& node, bool stopped, bool seeked) {
+  if (node.skip || node.instance->instance == nullptr) return kNoReset;
+  const uint32_t caps = node.instance->descriptor->capabilities;
+  if (stopped && (caps & AUD_NODE_CAP_RESET_ON_STOP)) return AUD_RESET_STOP;
+  if (seeked && (caps & AUD_NODE_CAP_RESET_ON_SEEK)) return AUD_RESET_SEEK;
+  return kNoReset;
+}
+
 // Resets the nodes that asked for it when the transport stops or seeks.
 void applyTransportResets(AudGraph* graph) {
   Program* program = graph->current;
@@ -959,15 +997,13 @@ void applyTransportResets(AudGraph* graph) {
   }
   graph->lastPlaying = playing;
   if (program == nullptr || (!stopped && !seeked)) return;
+  takeOutWaitingNotes(graph, [stopped, seeked](const ProgramNode& node) {
+    return resetReason(node, stopped, seeked) != kNoReset;
+  });
   for (uint32_t i = 0; i < program->nodes.size(); ++i) {
-    ProgramNode& node = program->nodes[i];
-    NodeInstance* instance = node.instance;
-    if (node.skip || instance->instance == nullptr) continue;
-    const uint32_t caps = instance->descriptor->capabilities;
-    const bool onStop = stopped && (caps & AUD_NODE_CAP_RESET_ON_STOP);
-    const bool onSeek = seeked && (caps & AUD_NODE_CAP_RESET_ON_SEEK);
-    if (!onStop && !onSeek) continue;
-    const uint32_t reason = onStop ? AUD_RESET_STOP : AUD_RESET_SEEK;
+    NodeInstance* instance = program->nodes[i].instance;
+    const uint32_t reason = resetReason(program->nodes[i], stopped, seeked);
+    if (reason == kNoReset) continue;
     if (instance->parked.load(std::memory_order_seq_cst)) {
       // A state call runs: the reset waits for the node's next block.
       instance->pendingReset = reason;
@@ -1575,12 +1611,14 @@ void drainCommands(AudGraph* graph) {
 // control thread reset the nodes while no block rendered, the note offs
 // reach them at the start of the first block after the restart. Every
 // node closes its own notes, a node that passes its events on only those
-// it handed out of the graph (ticket 37).
+// it handed out of the graph (ticket 37). The notes that waited for a parked
+// node are taken out.
 void closePendingNotes(AudGraph* graph) {
   if (!graph->closeNotesPending) return;
   graph->closeNotesPending = false;
   Program* program = graph->current;
   if (program == nullptr) return;
+  takeOutWaitingNotes(graph, [](const ProgramNode&) { return true; });
   for (uint32_t i = 0; i < program->nodes.size(); ++i) {
     closeHeldNotes(graph, program->nodes[i].instance, i);
   }
@@ -1592,6 +1630,7 @@ void closePendingNotes(AudGraph* graph) {
 void deliverDeferred(AudGraph* graph) {
   const uint32_t count = graph->numDeferred;
   graph->numDeferred = 0;
+  graph->bringsWaited = count > 0;
   for (uint32_t i = 0; i < count; ++i) {
     const DeferredEvent& deferred = graph->deferred[i];
     if (graph->current == nullptr || !acceptsEvents(deferred.instance)) {
@@ -2133,6 +2172,7 @@ void finishRetirement(AudGraph* graph, uint32_t frames) {
 
 void resetScratch(AudGraph* graph) {
   graph->numBlockEvents = 0;
+  graph->bringsWaited = false;
   graph->blockSerial += 1;
   graph->numEmitted = 0;
   graph->numPopped = 0;
@@ -2598,8 +2638,8 @@ int32_t renderBlock(AudGraph* graph,
     notify(graph, n);
     graph->stateObserved = true;
   }
-  closePendingNotes(graph);
   deliverDeferred(graph);
+  closePendingNotes(graph);
   closeDisconnected(graph);
   drainParams(graph);
   drainCommands(graph);

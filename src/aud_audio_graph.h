@@ -371,8 +371,9 @@ AUD_EXPORT int32_t aud_graph_fade_output(AudGraph* graph, int32_t audible);
 // [control] What aud_graph_fade_output asked for last: 1 audible, 0 silent.
 AUD_EXPORT int32_t aud_graph_output_audible(const AudGraph* graph);
 
-// [control] Stops rendering: running notes are closed, the transport stops
-// and the time filter resets. Returns when no render is in flight.
+// [control] Stops rendering: running notes are closed, notes that wait for a
+// node whose state was saved or loaded are taken out, the transport stops and
+// the time filter resets. Returns when no render is in flight.
 AUD_EXPORT int32_t aud_graph_stop(AudGraph* graph);
 
 // [control] The AUD_GRAPH_* state.
@@ -448,8 +449,10 @@ AUD_EXPORT uint32_t aud_graph_output_tail(AudGraph* graph);
 // the call so that no realtime call of it overlaps - a block rendered
 // meanwhile skips its process call and clears its outputs; its parameter
 // changes, events and transport resets wait for its next block, which gets
-// the events at its start in the order of their times. Not running, the call
-// goes straight through.
+// the events at its start in the order of their times. The notes among them are
+// taken out when the graph stops or prepares, or when a stop or a seek of the
+// transport resets the node: they never sound. Not running, the call goes
+// straight through.
 AUD_EXPORT int32_t aud_graph_node_save_state(AudGraph* graph, int32_t node,
                                              void* buffer, size_t capacity,
                                              size_t* size);

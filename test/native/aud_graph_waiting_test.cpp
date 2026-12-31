@@ -158,6 +158,13 @@ namespace {
 // The first words of the events a node got.
 using Words = std::vector<uint32_t>;
 
+// Creates a node of a type, which is registered unless it is the test type.
+int32_t nodeOf(Fixture& f, const AudNodeDescriptor* type) {
+  const AudHostApi* host = aud_graph_host_api(f.graph);
+  if (type != &kPresetDescriptor) host->register_node_type(host->host, type);
+  return f.node(type->type_id);
+}
+
 // An emitter in front of a node a state call can park; `held` counts the notes
 // the node holds.
 struct ParkedFixture {
@@ -165,10 +172,11 @@ struct ParkedFixture {
   int32_t emitter;
   int32_t node;
 
-  explicit ParkedFixture(std::function<void(AudGraphConfig&)> tweak = nullptr)
+  explicit ParkedFixture(std::function<void(AudGraphConfig&)> tweak = nullptr,
+                         const AudNodeDescriptor* type = &kPresetDescriptor)
       : f(0, 1, 256, std::move(tweak)),
         emitter(f.node("aud.test.emitter")),
-        node(f.node("aud.test.preset")) {
+        node(nodeOf(f, type)) {
     f.commit([&] {
       f.connect(node, AUD_GRAPH_NODE);
       aud_graph_connect_events(f.graph, emitter, 0, node, 0);
@@ -194,6 +202,12 @@ struct ParkedFixture {
       for (const AudEvent& event : events) send(to, event);
       f.render(64);
     });
+  }
+
+  // Sends events to the node and renders their block.
+  void sendAndRender(const std::vector<AudEvent>& events) {
+    for (const AudEvent& event : events) send(node, event);
+    f.render(64);
   }
 
   void send(int32_t to, const AudEvent& event) {
@@ -453,6 +467,103 @@ AUD_TEST(a_release_of_what_waits_goes_on_when_the_table_has_room) {
 }
 
 // ############################################################################
+// A stop takes out the notes that wait for a parked node
+
+namespace {
+
+// Brings a parked node a note on, a whole note, the note off of the running
+// note 62, a parameter and three controllers between them.
+void playWhileParked(ParkedFixture& p) {
+  const auto control = [](uint32_t value) {
+    const uint32_t word = ccWord(1, value);
+    return aud_event_ump(&word, 1, 0, 0);
+  };
+  p.sendAndRender({control(1)});
+  p.sendAndRender({noteOn(60)});
+  p.sendAndRender({control(2), aud_event_param(0, 0.25f, 0, 0)});
+  p.sendAndRender({noteOff(62), noteOn(64)});
+  p.sendAndRender({noteOff(64), control(3)});
+}
+
+// What of it reaches the node after a stop: the first word of a parameter event
+// is its index. The note 62 ends once, by the note off of the stop.
+const Words kLeft = {ccWord(1, 1), ccWord(1, 2), 0, ccWord(1, 3), off(62)};
+
+}  // namespace
+
+AUD_TEST(a_stop_takes_out_the_notes_that_wait) {
+  for (const bool prepares : {false, true}) {
+    ParkedFixture p;
+    p.send(p.node, noteOn(62));
+    p.render();
+    p.whileParked([&] { playWhileParked(p); });
+    AUD_CHECK(aud_graph_stop(p.f.graph) == AUD_OK);
+    if (prepares) {
+      AUD_CHECK(aud_graph_prepare(p.f.graph, kRate, 256) == AUD_OK);
+    }
+    // What is sent between the stop and the start plays.
+    p.send(p.node, noteOn(67));
+    AUD_CHECK(aud_graph_start(p.f.graph) == AUD_OK);
+    Words expected = kLeft;
+    expected.push_back(on(67));
+    AUD_CHECK(p.render() == expected);
+    AUD_CHECK(p.held() == 1);
+    AUD_CHECK_NEAR(g_lastPreset->a, 0.25, 1e-6);
+    // Nothing comes later, and nothing counts as dropped.
+    AUD_CHECK(p.render().empty());
+    AUD_CHECK(p.f.stats().events_dropped == 0);
+  }
+}
+
+AUD_TEST(a_stop_or_a_seek_of_the_transport_takes_out_the_notes_that_wait) {
+  for (const uint32_t request :
+       {AUD_TRANSPORT_REQUEST_STOP, AUD_TRANSPORT_REQUEST_SEEK}) {
+    for (const bool during : {false, true}) {
+      ParkedFixture p;
+      AUD_CHECK(p.f.request(AUD_TRANSPORT_REQUEST_START) == AUD_OK);
+      p.send(p.node, noteOn(62));
+      p.render();
+      // The block of the request brings a note of its own, which plays.
+      const auto ask = [&] {
+        AUD_CHECK(p.f.request(request, 0, 4 * AUD_BEAT_FACTOR) == AUD_OK);
+        p.send(p.node, noteOn(67));
+      };
+      p.whileParked([&] {
+        playWhileParked(p);
+        if (!during) return;
+        ask();
+        p.f.render(64);
+        p.f.render(64);
+      });
+      if (!during) ask();
+      Words expected = kLeft;
+      expected.push_back(on(67));
+      AUD_CHECK(p.render() == expected);
+      AUD_CHECK(g_lastPreset->resets == 1);
+      AUD_CHECK(p.held() == 1);
+      AUD_CHECK(p.f.stats().events_dropped == 0);
+    }
+  }
+}
+
+AUD_TEST(a_node_the_transport_does_not_reset_keeps_the_notes_that_wait) {
+  static const AudNodeDescriptor kKeeps = [] {
+    AudNodeDescriptor d = kPresetDescriptor;
+    d.type_id = "aud.test.preset_keeps";
+    d.capabilities &= ~static_cast<uint32_t>(AUD_NODE_CAP_RESET_ON_STOP |
+                                             AUD_NODE_CAP_RESET_ON_SEEK);
+    return d;
+  }();
+  ParkedFixture p(nullptr, &kKeeps);
+  AUD_CHECK(p.f.request(AUD_TRANSPORT_REQUEST_START) == AUD_OK);
+  p.render();
+  p.sendWhileParked(p.node, {noteOn(60)});
+  AUD_CHECK(p.f.request(AUD_TRANSPORT_REQUEST_STOP) == AUD_OK);
+  AUD_CHECK(p.render() == Words({on(60)}));
+  AUD_CHECK(p.held() == 1 && g_lastPreset->resets == 0);
+}
+
+// ############################################################################
 // Of two values of a parameter the one set last holds
 
 namespace {
@@ -463,16 +574,10 @@ struct ParamFixture {
   int32_t node;
 
   explicit ParamFixture(const AudNodeDescriptor* type = &kPresetDescriptor)
-      : node(nodeOf(type)) {
+      : node(nodeOf(f, type)) {
     f.commit([&] { f.connect(node, AUD_GRAPH_NODE); });
     aud_graph_start(f.graph);
     f.render(64);
-  }
-
-  int32_t nodeOf(const AudNodeDescriptor* type) {
-    const AudHostApi* host = aud_graph_host_api(f.graph);
-    if (type != &kPresetDescriptor) host->register_node_type(host->host, type);
-    return f.node(type->type_id);
   }
 
   void set(uint32_t param, float value, uint32_t ramp = 0) {

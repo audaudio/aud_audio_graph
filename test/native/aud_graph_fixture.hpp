@@ -411,6 +411,7 @@ struct Preset {
   std::string order;  // the string keys in the order they were set
   uint32_t calls = 0;
   uint32_t events = 0;  // events seen in process
+  uint32_t controls = 0;  // the control changes among them
   std::vector<uint32_t> heard;  // their first words, as far as reserved
   bool sounding[128] = {};  // the notes on
   uint32_t held() const {
@@ -473,6 +474,9 @@ inline void presetProcess(void* instance, const AudProcessContext* context) {
       p->sounding[aud_ump_note(e.words[0])] = true;
     } else if (e.type == AUD_EVENT_UMP && aud_ump_is_note_off(e.words[0], e.words[1])) {
       p->sounding[aud_ump_note(e.words[0])] = false;
+    } else if (e.type == AUD_EVENT_UMP &&
+               aud_ump_status(e.words[0]) == AUD_UMP_STATUS_CONTROL_CHANGE) {
+      p->controls += 1;
     }
   }
   p->inProcess.store(0, std::memory_order_seq_cst);
