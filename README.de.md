@@ -141,13 +141,15 @@ Die Engine hinter `src/aud_audio_graph.h`, gebaut auf den Verträgen von
   Sample-, Host- oder Beat-Zeit, die Vorab-Zustellung um die Pfadlatenz,
   das Zurücknehmen nach ID, ID-Bereich oder Node von allem, dessen Zeit noch nicht
   gekommen ist - auch von einem Event, das genau in dem Block fällig ist,
-  der den Aufruf übernimmt -, späte Events am Blockanfang gespielt oder
-  verworfen, die Events eines Offsets in der Reihenfolge, in der sie
-  kamen - Note-Offs zuerst, Note-Ons zuletzt -, auch die eines
-  Render-Requests (Ticket 37), klingende Noten je Event-Eingang geführt und
-  beim Ausscheiden, beim Stopp und beim Reset geschlossen, oder für einen
-  Eingang mit `aud_graph_close_notes`, verlustbehaftete Taps, ein
-  Benachrichtigungs-Thread, der den Control-Thread weckt.
+  der den Aufruf übernimmt -, späte Events am Blockanfang in der
+  Reihenfolge ihrer Zeiten gespielt oder verworfen, die Events eines
+  Offsets in der Reihenfolge, in der sie kamen - Note-Offs zuerst,
+  Note-Ons zuletzt -, auch die eines Render-Requests (Ticket 37), von zwei
+  Werten eines Parameters der zuletzt gesetzte, klingende Noten je
+  Event-Eingang geführt und beim Ausscheiden, beim Stopp und beim Reset
+  geschlossen, oder für einen Eingang mit `aud_graph_close_notes`,
+  verlustbehaftete Taps, ein Benachrichtigungs-Thread, der den
+  Control-Thread weckt.
 - Der Lebenszyklus (lifecycle-001): created, prepared, running,
   suspended, stopped, disposed; ein erneutes Prepare für eine neue
   Abtastrate oder Blockgröße.
@@ -422,7 +424,8 @@ Plugin-Shells tun (plugin-002):
   Freewheel-Flag.
 - `aud_graph_node_save_state` und `aud_graph_node_load_state` parken einen
   Node eines laufenden Graphen für den Aufruf; seine Events warten auf seinen
-  nächsten Block, in der Reihenfolge ihrer Zeiten.
+  nächsten Block, in der Reihenfolge ihrer Zeiten. Ein Stopp des Graphen, oder
+  einer, der den Node zurücksetzt, nimmt die wartenden Noten heraus.
 
 Dart kapselt ihn als `AudHost`; `AudGraph` hat `saveState`, `loadState`,
 `addAsset`, `assetPath`, `outputTail` und schreibt die State-Blobs in
