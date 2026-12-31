@@ -276,7 +276,10 @@ external int aud_graph_disconnect(
   int to_bus,
 );
 
-/// [control] Removes an event connection.
+/// [control] Removes an event connection inside the open transaction. The notes
+/// that sound at the input end with the next block, those of other connections to
+/// the same input too: the engine knows the input a note came in on and not who
+/// plays it. A connection made again before that block was never gone.
 @ffi.Native<
   ffi.Int32 Function(
     ffi.Pointer<AudGraph>,
@@ -405,8 +408,10 @@ external int aud_graph_node_load_state(
 /// the call so that no realtime call of it overlaps - a block rendered
 /// meanwhile skips its process call and clears its outputs; its parameter
 /// changes, events and transport resets wait for its next block, which gets
-/// the events at its start in the order of their times. Not running, the call
-/// goes straight through.
+/// the events at its start in the order of their times. The notes among them are
+/// taken out when the graph stops or prepares, or when a stop or a seek of the
+/// transport resets the node: they never sound. Not running, the call goes
+/// straight through.
 @ffi.Native<
   ffi.Int32 Function(
     ffi.Pointer<AudGraph>,
@@ -583,11 +588,13 @@ external double aud_graph_sample_rate(ffi.Pointer<AudGraph> graph);
 /// [control, one producer] Enqueues an event for `node` at `at` (NULL means
 /// the next block). The event's sample offset is ignored; its port names
 /// the event input. An `id` above zero lets an event with a time be cancelled
-/// while it waits. AUD_ERROR_LOOKAHEAD beyond the lookahead,
-/// AUD_ERROR_CAPACITY when the scheduler is full - an event with a time holds
-/// its place from the enqueue until it leaves the scheduler, so a burst within
-/// one block cannot overrun it -, AUD_ERROR_STATE for a node that has not been
-/// committed, AUD_ERROR_RETIRED for a removed node.
+/// while it waits. An event whose time is past, or nearer than the lead of its
+/// node, goes to the start of the next block, before those of the block and
+/// among others like it in the order of their times. AUD_ERROR_LOOKAHEAD beyond
+/// the lookahead, AUD_ERROR_CAPACITY when the scheduler is full - an event with a
+/// time holds its place from the enqueue until it leaves the scheduler, so a
+/// burst within one block cannot overrun it -, AUD_ERROR_STATE for a node that
+/// has not been committed, AUD_ERROR_RETIRED for a removed node.
 @ffi.Native<
   ffi.Int32 Function(
     ffi.Pointer<AudGraph>,
@@ -647,7 +654,9 @@ external int aud_graph_set_listener(
 );
 
 /// [control, one producer] Enqueues a parameter change for the next block;
-/// a node that has not rendered yet takes it at once. AUD_ERROR_QUEUE_FULL
+/// a node that has not rendered yet takes it at once. Of two values the one set
+/// last holds: it ends a ramp that began before, and it comes after an older
+/// value that waited for the node or was sent as an event. AUD_ERROR_QUEUE_FULL
 /// when the queue is full - nothing is dropped silently.
 @ffi.Native<
   ffi.Int32 Function(
@@ -702,8 +711,9 @@ external int aud_graph_start(ffi.Pointer<AudGraph> graph);
 @ffi.Native<ffi.Int32 Function(ffi.Pointer<AudGraph>)>()
 external int aud_graph_state(ffi.Pointer<AudGraph> graph);
 
-/// [control] Stops rendering: running notes are closed, the transport stops
-/// and the time filter resets. Returns when no render is in flight.
+/// [control] Stops rendering: running notes are closed, notes that wait for a
+/// node whose state was saved or loaded are taken out, the transport stops and
+/// the time filter resets. Returns when no render is in flight.
 @ffi.Native<ffi.Int32 Function(ffi.Pointer<AudGraph>)>()
 external int aud_graph_stop(ffi.Pointer<AudGraph> graph);
 

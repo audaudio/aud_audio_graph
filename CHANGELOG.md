@@ -7,6 +7,10 @@
 - Let the parameter value set last hold
 - Take out the notes that wait when the graph stops
 - End a running note at a stop when its end waits
+- Play late events in the order of their times
+
+Events nearer than the lead of their node keep it too
+Close what runs before late events come
 
 ## 1.7.0 - 2026-12-30
 

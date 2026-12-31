@@ -529,11 +529,13 @@ AUD_EXPORT int32_t aud_graph_set_param(AudGraph* graph, int32_t node,
 // [control, one producer] Enqueues an event for `node` at `at` (NULL means
 // the next block). The event's sample offset is ignored; its port names
 // the event input. An `id` above zero lets an event with a time be cancelled
-// while it waits. AUD_ERROR_LOOKAHEAD beyond the lookahead,
-// AUD_ERROR_CAPACITY when the scheduler is full - an event with a time holds
-// its place from the enqueue until it leaves the scheduler, so a burst within
-// one block cannot overrun it -, AUD_ERROR_STATE for a node that has not been
-// committed, AUD_ERROR_RETIRED for a removed node.
+// while it waits. An event whose time is past, or nearer than the lead of its
+// node, goes to the start of the next block, before those of the block and
+// among others like it in the order of their times. AUD_ERROR_LOOKAHEAD beyond
+// the lookahead, AUD_ERROR_CAPACITY when the scheduler is full - an event with a
+// time holds its place from the enqueue until it leaves the scheduler, so a
+// burst within one block cannot overrun it -, AUD_ERROR_STATE for a node that
+// has not been committed, AUD_ERROR_RETIRED for a removed node.
 AUD_EXPORT int32_t aud_graph_send_event(AudGraph* graph, int32_t node,
                                         const AudEvent* event,
                                         const AudTimestamp* at, uint32_t id);

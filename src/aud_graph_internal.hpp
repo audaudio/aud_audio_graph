@@ -543,16 +543,19 @@ struct TransportProvider {
 
 // The rank of an event among those of its node at one offset (interop-002).
 // What waited for a parked node goes before all of the block: its time came
-// in a block before.
+// in a block before. What is late comes next, behind the note offs of a stop or
+// a reset, which belong to the notes from before.
 enum : uint32_t {
   kRankWaited,
+  kRankClosed,   // the note offs that close what runs
+  kRankLate,     // behind their time, in the order of their times
   kRankNoteOff,  // the first of a pitch that sounds
   kRankOther,
   kRankNoteOn,  // and the note offs behind one
 };
 
-// An entry of the table, ordered by node, offset, rank, sequence and
-// arrival. Several paths add events of one sequence - every event of a
+// An entry of the table, ordered by node, offset, rank, the time of a late
+// one, sequence and arrival (comesBefore). Several paths add events of one sequence - every event of a
 // render request, the note offs that close the notes of a node, the events
 // that waited for a parked node, an event of the graph's event output on two
 // inputs of one node -; the place an event took in the table keeps them in
@@ -562,7 +565,19 @@ struct BlockEvent {
   uint32_t rank = kRankOther;
   uint64_t sequence = 0;
   uint32_t arrival = 0;  // the place in the table before the sort
+  // Of a late one: the frames from the block start to its time, and its rank
+  // among those of the same time.
+  double due = 0;
+  uint32_t lateRank = 0;
   AudEvent event{};
+};
+
+// Where the time of an event, less the lead of its node, lies in a block: at an
+// offset, or `due` frames before its start; then the event goes to the start.
+struct Place {
+  uint32_t offset = 0;
+  bool isLate = false;
+  double due = 0;
 };
 
 struct EmittedEvent {
