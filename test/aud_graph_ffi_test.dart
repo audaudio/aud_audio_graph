@@ -1086,6 +1086,66 @@ void main() {
         );
       });
 
+      test('takes a document with fewer inputs than the graph', () {
+        AudGraphFfi graphWithInputs() {
+          final graph = AudGraphFfi(
+            listen: false,
+            inputChannels: const [2, 2, 1],
+            outputChannels: const [2],
+          );
+          addTearDown(graph.dispose);
+          return graph;
+        }
+
+        AudGraphDocument document(List<int> inputs, int bus, {int width = 2}) =>
+            AudGraphDocument(
+              inputChannels: inputs,
+              outputChannels: const [2],
+              nodes: [
+                AudGraphDocumentNode(
+                  id: 'a',
+                  typeId: AudTap.typeId,
+                  inputChannels: [width],
+                ),
+              ],
+              connections: [
+                AudGraphConnection(from: 'graph', fromBus: bus, to: 'a'),
+              ],
+            );
+
+        // Those it names are the first ones; it is saved with all of them
+        for (final fitting in [
+          document([2], 0),
+          document([2, 2], 1),
+          document([2, 2, 1], 2, width: 1),
+        ]) {
+          final graph = graphWithInputs()..load(fitting);
+          final saved = graph.toDocument();
+          expect(saved.inputChannels, [2, 2, 1]);
+          expect(saved.connections, hasLength(1));
+          expect(
+            saved.connections.single.fromBus,
+            fitting.connections.single.fromBus,
+          );
+        }
+
+        // More inputs or others, and a connection from one it does not name:
+        // nothing of such a document is there afterwards
+        final graph = graphWithInputs();
+        for (final other in [
+          document([2, 2, 1, 2], 0),
+          document([1], 0),
+          document([2, 2, 2], 0),
+          document([2], 1),
+          document([2], 2, width: 1),
+          document([], 0),
+          document([2, 2, 1], 3),
+        ]) {
+          expect(() => graph.load(other), throwsArgumentError);
+        }
+        expect(graph.toDocument().nodes, isEmpty);
+      });
+
       test('refuses documents that do not fit', () {
         expect(
           () => graph.load(const AudGraphDocument(outputChannels: [2])),

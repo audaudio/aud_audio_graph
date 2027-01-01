@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.8.0 - 2027-01-01
+
+### Changed
+
+- Load documents with fewer inputs than the graph has: those a document names are
+the first ones, in C and in Dart
+
 ## 1.7.1 - 2026-12-31
 
 ### Changed

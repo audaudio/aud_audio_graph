@@ -911,18 +911,19 @@ std::vector<uint32_t> graphBuses(AudGraph* graph, bool inputs) {
   }
 }
 
-// A document without inputs loads into a graph that has some: it was saved
-// before the graph got them, and nothing in it listens to them.
-bool checkBuses(AudGraph* graph, Document* target, Error* error) {
-  Document& document = *target;
-  if (document.inputChannels.empty()) {
-    document.inputChannels = graphBuses(graph, true);
-  }
-  if (graphBuses(graph, true) != document.inputChannels ||
-      graphBuses(graph, false) != document.outputChannels) {
+// The inputs a document names are the first ones of the graph. One with fewer, or
+// with none, was saved before the graph had the others, and nothing in it listens
+// to them: readConnection() refuses an input the document does not name.
+bool checkBuses(AudGraph* graph, Document* document, Error* error) {
+  std::vector<uint32_t> inputs = graphBuses(graph, true);
+  const std::vector<uint32_t>& named = document->inputChannels;
+  if (named.size() > inputs.size() ||
+      !std::equal(named.begin(), named.end(), inputs.begin()) ||
+      graphBuses(graph, false) != document->outputChannels) {
     return error->fail(AUD_ERROR_FORMAT,
                        "the buses of the document do not match the graph");
   }
+  document->inputChannels = std::move(inputs);
   return true;
 }
 

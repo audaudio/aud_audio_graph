@@ -1231,16 +1231,18 @@ class AudGraphFfi implements AudGraph {
 
   /// Builds the assets, nodes, connections and transport settings of
   /// [document] in one transaction and returns the nodes by their ids. The
-  /// buses of the document have to match the graph's, but it may name no
-  /// inputs, as one from before the graph had some; the asset paths
-  /// resolve against [baseDirectory] (see [addAsset]).
+  /// buses of the document have to match the graph's, but it may name fewer
+  /// inputs or none, as one from before the graph had the others: those it
+  /// names are the first ones, and only they may have connections. The asset
+  /// paths resolve against [baseDirectory] (see [addAsset]).
   @override
   Map<String, AudNode> load(
     AudGraphDocument document, {
     String? baseDirectory,
   }) {
-    if (document.inputChannels.isNotEmpty &&
-            document.inputChannels.join(',') != inputChannels.join(',') ||
+    final named = document.inputChannels;
+    if (named.length > inputChannels.length ||
+        named.join(',') != inputChannels.take(named.length).join(',') ||
         document.outputChannels.join(',') != outputChannels.join(',')) {
       throw ArgumentError.value(
         document,
@@ -1250,11 +1252,12 @@ class AudGraphFfi implements AudGraph {
     }
     final problems = [
       ...document.validate(),
-      // Without inputs there is no bus such a connection could start at
-      if (document.inputChannels.isEmpty)
-        for (final connection in document.connections)
-          if (connection.from == AudGraphDocument.graphId)
-            'the document has no input for ${connection.to}',
+      // The graph may have an input the document does not name
+      for (final connection in document.connections)
+        if (connection.from == AudGraphDocument.graphId &&
+            connection.fromBus >= named.length)
+          'the document has no input ${connection.fromBus} '
+              'for ${connection.to}',
     ];
     if (problems.isNotEmpty) {
       throw ArgumentError.value(document, 'document', problems.join('; '));

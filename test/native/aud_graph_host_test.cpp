@@ -441,6 +441,66 @@ AUD_TEST(host_loads_a_document_from_before_the_graph_had_an_input) {
   aud_host_destroy(host);
 }
 
+AUD_TEST(host_loads_a_document_with_fewer_inputs_than_the_graph) {
+  TempDir dir;
+  const std::vector<uint32_t> channels = {2, 2, 1};
+  Fixture f(0, 1, 256, [&](AudGraphConfig& config) {
+    config.num_input_buses = static_cast<uint32_t>(channels.size());
+    config.input_channels = channels.data();
+  });
+  AudHost* host = hostOf(f, dir);
+  // A document with a filter of `channels` channels that listens to the input `bus`.
+  const auto document = [](const std::string& inputs, int bus, int channels) {
+    return "{\"schema\": 1, \"inputChannels\": " + inputs +
+           ", \"outputChannels\": [1], \"nodes\": [{\"id\": \"low\", \"type\": "
+           "\"aud.graph.filter\", \"inputChannels\": [" + std::to_string(channels) +
+           "], \"outputChannels\": [" + std::to_string(channels) +
+           "]}], \"connections\": [{\"from\": \"graph\", \"fromBus\": " +
+           std::to_string(bus) + ", \"to\": \"low\"}]}";
+  };
+  const auto inputsOf = [&] {
+    aud::Json json;
+    const std::string text = saved(host);
+    AUD_CHECK(aud::parseJson(text.data(), text.size(), &json, nullptr));
+    std::vector<uint32_t> inputs;
+    for (const aud::Json& count : json.find("inputChannels")->array) {
+      inputs.push_back(static_cast<uint32_t>(count.number));
+    }
+    return inputs;
+  };
+  // Those it names are the first ones; it is saved with all of them.
+  for (const std::string& json : {document("[2]", 0, 2), document("[2, 2]", 1, 2),
+                                  document("[2, 2, 1]", 2, 1)}) {
+    AUD_CHECK(load(host, json) == AUD_OK);
+    AUD_CHECK(inputsOf() == channels);
+    AUD_CHECK(contains(saved(host).c_str(), "\"from\": \"graph\""));
+  }
+  // An input it does not name has no connection in it, though the graph has it.
+  for (const std::string& json : {document("[2]", 1, 2), document("[2]", 2, 1),
+                                  document("[]", 0, 2), document("[2, 2, 1]", 3, 2)}) {
+    AUD_CHECK(load(host, json) == AUD_ERROR_INVALID_ARGUMENT);
+    AUD_CHECK(contains(aud_host_last_error(host), "no such bus between graph and low"));
+  }
+  // More inputs, or others.
+  for (const char* inputs : {"[2, 2, 1, 2]", "[1]", "[2, 1]", "[2, 2, 2]"}) {
+    AUD_CHECK(load(host, document(inputs, 0, 2)) == AUD_ERROR_FORMAT);
+    AUD_CHECK(contains(aud_host_last_error(host), "do not match the graph"));
+  }
+  AUD_CHECK(load(host, "{\"schema\": 1, \"inputChannels\": [2], \"outputChannels\": [2]}") ==
+            AUD_ERROR_FORMAT);
+  // What was refused left the loaded document alone. The document has the inputs of
+  // the graph once it is loaded: an edit may connect each of them.
+  AUD_CHECK(aud_host_num_nodes(host) == 1);
+  AUD_CHECK(load(host, document("[2]", 0, 2)) == AUD_OK);
+  const std::string edit =
+      "[{\"op\": \"create\", \"node\": {\"id\": \"mono\", \"type\": \"aud.graph.filter\", "
+      "\"inputChannels\": [1], \"outputChannels\": [1]}}, {\"op\": \"connect\", \"from\": "
+      "\"graph\", \"fromBus\": 2, \"to\": \"mono\"}]";
+  uint32_t revision = 0;
+  AUD_CHECK(aud_host_edit(host, edit.data(), edit.size(), &revision) == AUD_OK);
+  aud_host_destroy(host);
+}
+
 AUD_TEST(host_replaces_the_document_while_rendering) {
   TempDir dir;
   Fixture f;
