@@ -406,7 +406,9 @@ Plugin-Shells tun (plugin-002):
   Parameter, String-Schlüssel, State-Versionen, Assets auf der Platte,
   Parameter-IDs - und legt erst dann die Nodes an, wendet ihre Presets an
   und verbindet sie in einer Transaktion; ein abgelehntes Dokument ändert
-  nichts.
+  nichts. Das vorige Dokument geht mit seinen Nodes und seinen Verbindungen,
+  auch mit denen von einem Eingang des Graphen direkt zu einem Ausgang; eine,
+  die beide nennen, spielt weiter.
 - Ein Dokument darf weniger Eingangsbusse nennen, als der Graph hat, oder keinen: Es
   entstand, bevor der Graph die übrigen hatte. Die genannten sind die ersten, mit
   denselben Kanälen, nur sie dürfen darin Verbindungen haben, und gespeichert wird es

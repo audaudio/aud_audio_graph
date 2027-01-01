@@ -384,7 +384,9 @@ The C API `aud_host_*` runs a graph without Dart, as the plugin shells do
 - `aud_host_load` validates a whole graph document - types, ids, buses,
   parameters, string keys, state versions, assets on disk, parameter ids -
   and only then creates the nodes, applies their presets and connects
-  them in one transaction; a refused document changes nothing.
+  them in one transaction; a refused document changes nothing. The document
+  before goes with its nodes and its connections, also those from an input of
+  the graph straight to an output; one that both name plays on.
 - A document may name fewer input buses than the graph has, or none: it was written
   before the graph had the others. Those it names are the first ones, with the same
   channels, only they may have connections in it, and it is saved with all inputs of

@@ -1127,9 +1127,48 @@ bool connectAll(AudGraph* graph, const Document& document, Error* error) {
   return true;
 }
 
+// Whether the instance `handle` is part of the document.
+bool hasHandle(const Document& document, int32_t handle) {
+  return handle == AUD_GRAPH_NODE ||
+         std::any_of(
+             document.nodes.begin(), document.nodes.end(),
+             [&](const HostNode& node) { return node.handle == handle; });
+}
+
+// Whether a connection the graph has is gone although both its ends stay;
+// with an end that goes the graph drops it by itself.
+template <class Connection>
+bool isCut(const Document& before, const Document& after,
+           const Connection& link, const std::vector<Connection>& links) {
+  if (!hasHandle(after, handleOf(before, link.from)) ||
+      !hasHandle(after, handleOf(before, link.to))) {
+    return false;
+  }
+  return std::none_of(links.begin(), links.end(), [&](const Connection& other) {
+    return other.edit != LinkEdit::added && other.sameEnds(link);
+  });
+}
+
+// Takes the connections that are cut out of the open transaction.
+void disconnectCut(AudGraph* graph, const Document& before,
+                   const Document& after) {
+  for (const HostConnection& c : before.audio) {
+    if (!isCut(before, after, c, after.audio)) continue;
+    aud_graph_disconnect(graph, handleOf(before, c.from), c.fromBus,
+                         handleOf(before, c.to), c.toBus);
+  }
+  for (const HostEventConnection& c : before.events) {
+    if (!isCut(before, after, c, after.events)) continue;
+    aud_graph_disconnect_events(graph, handleOf(before, c.from), c.fromPort,
+                                handleOf(before, c.to), c.toPort);
+  }
+}
+
 // Creates the nodes, applies their presets and commits the topology in one
 // transaction while the nodes of the previous document retire; on a
-// failure the graph is left as it was.
+// failure the graph is left as it was. Connections go with their nodes, but
+// one from the graph to itself has none: it is cut unless the document names
+// it too.
 bool applyDocument(AudHost* host, Document* document, Error* error) {
   AudGraph* graph = host->graph;
   if (aud_graph_begin(graph) != AUD_OK) {
@@ -1156,6 +1195,7 @@ bool applyDocument(AudHost* host, Document* document, Error* error) {
   for (const HostNode& previous : host->document.nodes) {
     aud_graph_remove_node(graph, previous.handle);
   }
+  disconnectCut(graph, host->document, *document);
   if (!connectAll(graph, *document, error)) return undo();
   const int32_t revision = aud_graph_commit(graph);
   if (revision < 0) {
@@ -1695,28 +1735,6 @@ bool readEdits(AudHost* host, const Json& root, Document* document,
   return checkLength(host, root, *document, error);
 }
 
-// Whether the instance `handle` is part of the document.
-bool hasHandle(const Document& document, int32_t handle) {
-  return handle == AUD_GRAPH_NODE ||
-         std::any_of(
-             document.nodes.begin(), document.nodes.end(),
-             [&](const HostNode& node) { return node.handle == handle; });
-}
-
-// Whether a connection the graph has is gone although both its ends stay;
-// with an end that goes the graph drops it by itself.
-template <class Connection>
-bool isCut(const Document& before, const Document& after,
-           const Connection& link, const std::vector<Connection>& links) {
-  if (!hasHandle(after, handleOf(before, link.from)) ||
-      !hasHandle(after, handleOf(before, link.to))) {
-    return false;
-  }
-  return std::none_of(links.begin(), links.end(), [&](const Connection& other) {
-    return other.edit != LinkEdit::added && other.sameEnds(link);
-  });
-}
-
 template <class Connection>
 bool anyEdited(const std::vector<Connection>& before,
                const std::vector<Connection>& after) {
@@ -1738,16 +1756,7 @@ bool changesTopology(const Document& before, const Document& after) {
 // theirs.
 bool applyLinks(AudGraph* graph, const Document& before, const Document& after,
                 Error* error) {
-  for (const HostConnection& c : before.audio) {
-    if (!isCut(before, after, c, after.audio)) continue;
-    aud_graph_disconnect(graph, handleOf(before, c.from), c.fromBus,
-                         handleOf(before, c.to), c.toBus);
-  }
-  for (const HostEventConnection& c : before.events) {
-    if (!isCut(before, after, c, after.events)) continue;
-    aud_graph_disconnect_events(graph, handleOf(before, c.from), c.fromPort,
-                                handleOf(before, c.to), c.toPort);
-  }
+  disconnectCut(graph, before, after);
   Document edited;
   for (const HostNode& node : after.nodes) {
     HostNode end;

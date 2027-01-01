@@ -1073,8 +1073,10 @@ external int aud_host_latency(ffi.Pointer<AudHost> host);
 /// parameters and string keys, the state versions, the assets on disk, the
 /// parameter ids - and only then creates the nodes, applies their presets
 /// and connects them in one transaction while the nodes of the previous
-/// document retire. On an error nothing of the document is applied; the
-/// error code names the first problem and aud_host_last_error says which.
+/// document retire. Its connections go too, also those from the graph straight
+/// to the graph; one that both documents name plays on. On an error nothing of
+/// the document is applied; the error code names the first problem and
+/// aud_host_last_error says which.
 /// A document may name fewer inputs than the graph has, or none, as one from
 /// before the graph had the others: those it names are the first ones, with the
 /// same channels, and only they may have connections. aud_host_save writes all
