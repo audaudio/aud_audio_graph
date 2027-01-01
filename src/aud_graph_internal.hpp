@@ -456,14 +456,6 @@ struct HeldEvents {
     }
   }
 
-  // Forgets what a node that is gone left, unless it ends already.
-  void forgetEmitter(int32_t emitter) {
-    for (uint32_t i = count; i > 0; --i) {
-      const HeldEvent& event = events[i - 1];
-      if (event.route.from == emitter && !event.ends) removeAt(i - 1);
-    }
-  }
-
  private:
   // The place of an event, or the first free one.
   uint32_t placeOf(const HeldEvent& event) const {

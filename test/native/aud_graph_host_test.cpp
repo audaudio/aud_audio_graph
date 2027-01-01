@@ -694,6 +694,25 @@ AUD_TEST(host_ends_a_note_on_the_direct_events_of_the_document_before) {
   aud_host_destroy(host);
 }
 
+AUD_TEST(host_ends_what_the_nodes_of_the_document_before_sent_out) {
+  TempDir dir;
+  Fixture f(1, 1);
+  AudHost* host = hostOf(f, dir);
+  AUD_CHECK(load(host, kHalfDocument) == AUD_OK);
+  aud_graph_start(f.graph);
+  const uint32_t down = ccWord(64, 127);
+  const AudEvent pedal = aud_event_ump(&down, 1, 0, 0);
+  AUD_CHECK(handedOut(f, {noteOn(64), pedal}).size() == 2);
+  AUD_CHECK(load(host, "{\"schema\": 1, \"outputChannels\": [1]}") == AUD_OK);
+  // The note and the pedal, in the block that adopts the document, once.
+  std::vector<uint32_t> ended = handedOut(f);
+  std::sort(ended.begin(), ended.end());
+  AUD_CHECK(ended ==
+            std::vector<uint32_t>({noteOff(64).words[0], ccWord(64, 0)}));
+  for (int i = 0; i < 8; ++i) AUD_CHECK(handedOut(f).empty());
+  aud_host_destroy(host);
+}
+
 AUD_TEST(host_keeps_the_direct_connections_the_next_document_names) {
   TempDir dir;
   Fixture f(1, 1);
