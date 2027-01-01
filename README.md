@@ -385,6 +385,10 @@ The C API `aud_host_*` runs a graph without Dart, as the plugin shells do
   parameters, string keys, state versions, assets on disk, parameter ids -
   and only then creates the nodes, applies their presets and connects
   them in one transaction; a refused document changes nothing.
+- A document may name fewer input buses than the graph has, or none: it was written
+  before the graph had the others. Those it names are the first ones, with the same
+  channels, only they may have connections in it, and it is saved with all inputs of
+  the graph. `AudGraph.load` takes it as well. Its outputs have to match.
 - Presets apply in the order strings, state blob, parameters - the strings
   in the order of the node's string keys -; the host keeps every
   parameter value. A string that starts a load is fine: the host waits

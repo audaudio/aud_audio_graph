@@ -1075,6 +1075,11 @@ external int aud_host_latency(ffi.Pointer<AudHost> host);
 /// and connects them in one transaction while the nodes of the previous
 /// document retire. On an error nothing of the document is applied; the
 /// error code names the first problem and aud_host_last_error says which.
+/// A document may name fewer inputs than the graph has, or none, as one from
+/// before the graph had the others: those it names are the first ones, with the
+/// same channels, and only they may have connections. aud_host_save writes all
+/// inputs of the graph. More inputs, other channels and other outputs are
+/// AUD_ERROR_FORMAT.
 /// The transport settings are sent after the commit: AUD_ERROR_QUEUE_FULL
 /// then means the document is loaded but the event queue refused them.
 @ffi.Native<

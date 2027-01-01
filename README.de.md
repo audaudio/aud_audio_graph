@@ -407,6 +407,11 @@ Plugin-Shells tun (plugin-002):
   Parameter-IDs - und legt erst dann die Nodes an, wendet ihre Presets an
   und verbindet sie in einer Transaktion; ein abgelehntes Dokument ändert
   nichts.
+- Ein Dokument darf weniger Eingangsbusse nennen, als der Graph hat, oder keinen: Es
+  entstand, bevor der Graph die übrigen hatte. Die genannten sind die ersten, mit
+  denselben Kanälen, nur sie dürfen darin Verbindungen haben, und gespeichert wird es
+  mit allen Eingängen des Graphen. `AudGraph.load` nimmt es ebenso. Seine Ausgänge
+  müssen passen.
 - Presets wirken in der Reihenfolge Strings, State-Blob, Parameter - die
   Strings in der Reihenfolge der String-Schlüssel des Nodes -; der Host
   behält jeden Parameterwert. Ein String, der einen Load startet, ist in
