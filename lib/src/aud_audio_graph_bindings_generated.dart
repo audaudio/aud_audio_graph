@@ -277,9 +277,13 @@ external int aud_graph_disconnect(
 );
 
 /// [control] Removes an event connection inside the open transaction. The notes
-/// that sound at the input end with the next block, those of other connections to
-/// the same input too: the engine knows the input a note came in on and not who
-/// plays it. A connection made again before that block was never gone.
+/// that sound at the input of a node end with the next block, those of other
+/// connections to the same input too: the engine knows the input a note came in
+/// on and not who plays it. Of a connection out of the graph, to node 0, what
+/// left over it ends and nothing else: its notes, and the sustain and sostenuto
+/// pedals (CC64, CC66) that are not up. What finds no room in the event output
+/// of the host ends with the block after. A connection made again before the next
+/// block was never gone.
 @ffi.Native<
   ffi.Int32 Function(
     ffi.Pointer<AudGraph>,

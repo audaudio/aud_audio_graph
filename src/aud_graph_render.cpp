@@ -328,31 +328,92 @@ bool addBlockEvent(AudGraph* graph, uint32_t node, const AudEvent& event,
   return true;
 }
 
-// An event reached the graph's event input: the host's event output takes
-// it when the block renders through aud_graph_render_host (ticket 20),
-// otherwise the control thread gets a notification.
-void outputEvent(AudGraph* graph, int32_t node, const AudEvent& event,
-                 uint32_t offset) {
-  AudHostRenderRequest* host = graph->hostRequest;
-  if (host != nullptr && host->max_output_events > 0) {
-    if (host->num_output_events >= host->max_output_events) {
-      host->dropped_output_events += 1;
-      graph->diagnostics.overflow += 1;
-      graph->eventsDropped.fetch_add(1, std::memory_order_relaxed);
-      return;
-    }
+// Whether the events of the block go to the host's event output: when it
+// renders through aud_graph_render_host (ticket 20).
+bool hostTakesEvents(const AudGraph* graph) {
+  const AudHostRenderRequest* host = graph->hostRequest;
+  return host != nullptr && host->max_output_events > 0;
+}
+
+// Hands an event out of the graph: to the host's event output, otherwise to
+// the control thread as a notification. False when there is no room.
+bool handOut(AudGraph* graph, int32_t node, const AudEvent& event,
+             uint32_t offset) {
+  if (hostTakesEvents(graph)) {
+    AudHostRenderRequest* host = graph->hostRequest;
+    if (host->num_output_events >= host->max_output_events) return false;
     AudEvent& out = host->output_events[host->num_output_events++];
     out = event;
     out.struct_size = sizeof(AudEvent);
     out.sample_offset = offset;
-    return;
+    return true;
   }
   AudGraphNotification n = makeNotification(graph, AUD_NOTIFY_EVENT);
   n.node = node;
   n.event = event;
   n.event.struct_size = sizeof(AudEvent);
   n.event.sample_offset = offset;
-  notify(graph, n);
+  if (!graph->notifications->push(n)) return false;
+  graph->blockNotified = true;
+  return true;
+}
+
+// The pedals that hold notes: sustain and sostenuto.
+bool holdsNotes(uint32_t controller) {
+  return controller == 64 || controller == 66;
+}
+
+// Keeps what a connection out of the graph holds: a note from its note on to
+// its note off, a pedal while it is not up.
+void trackHeld(AudGraph* graph, const EventEdgeId& route,
+               const AudEvent& event) {
+  if (event.type != AUD_EVENT_UMP) return;
+  const uint32_t word0 = event.words[0];
+  const uint32_t word1 = event.words[1];
+  HeldEvent held;
+  held.route = route;
+  held.key = noteKey(event) & ~0xffu;  // the route has the ports
+  if (isNote(event)) {
+    if (aud_ump_is_note_on(word0, word1)) {
+      graph->held.add(held);
+    } else {
+      graph->held.remove(held);
+    }
+    return;
+  }
+  if (!aud_ump_is_channel_voice(word0) ||
+      aud_ump_status(word0) != AUD_UMP_STATUS_CONTROL_CHANGE ||
+      !holdsNotes(aud_ump_note(word0))) {
+    return;
+  }
+  const bool isMidi2 =
+      aud_ump_message_type(word0) == AUD_UMP_TYPE_MIDI2_CHANNEL_VOICE;
+  held.isPedal = true;
+  if ((isMidi2 ? word1 : aud_ump_midi1_data2(word0)) != 0) {
+    graph->held.add(held);
+  } else {
+    graph->held.remove(held);
+  }
+}
+
+// An event leaves the graph over a connection of `node`. One that finds no room
+// is dropped and counted; what it would have begun or ended stays as it was.
+void outputEvent(AudGraph* graph, int32_t node, const EventRoute& route,
+                 const AudEvent& event, uint32_t offset) {
+  AudEvent routed = event;
+  routed.port = route.toPort;
+  if (handOut(graph, node, routed, offset)) {
+    trackHeld(graph, {node, route.fromPort, AUD_GRAPH_NODE, route.toPort},
+              routed);
+    return;
+  }
+  if (!hostTakesEvents(graph)) {
+    graph->notificationsDropped.fetch_add(1, std::memory_order_relaxed);
+    return;
+  }
+  graph->hostRequest->dropped_output_events += 1;
+  graph->diagnostics.overflow += 1;
+  graph->eventsDropped.fetch_add(1, std::memory_order_relaxed);
 }
 
 // Orders the host's event output by offset; stable, so events of one
@@ -404,9 +465,7 @@ void routeGraphEvent(AudGraph* graph, const AudEvent& event, const Place& place,
   for (const EventRoute& route : program->routes) {
     if (route.fromNode != kGraphTarget || route.fromPort != event.port) continue;
     if (route.toNode == kGraphTarget) {
-      AudEvent routed = event;
-      routed.port = route.toPort;
-      outputEvent(graph, AUD_GRAPH_NODE, routed, place.offset);
+      outputEvent(graph, AUD_GRAPH_NODE, route, event, place.offset);
       continue;
     }
     AudEvent routed = event;
@@ -583,9 +642,7 @@ void closePassedNotes(AudGraph* graph, NodeInstance* instance, uint32_t node) {
          it->fromPort == event.port;
          ++it) {
       if (it->toNode != kGraphTarget) continue;
-      AudEvent routed = event;
-      routed.port = it->toPort;
-      outputEvent(graph, instance->handle, routed, 0);
+      outputEvent(graph, instance->handle, *it, event, 0);
     }
   }
   passed.count = 0;
@@ -1743,12 +1800,45 @@ void takeBackPopped(AudGraph* graph) {
   }
 }
 
+// The event that lifts a pedal that is held, in the kind of MIDI it came in.
+AudEvent pedalUpOf(uint32_t key) {
+  const uint32_t group = aud_ump_group(key);
+  const uint32_t channel = aud_ump_channel(key);
+  const uint32_t controller = aud_ump_note(key);
+  uint32_t words[4] = {0, 0, 0, 0};
+  uint32_t numWords = 1;
+  if (aud_ump_message_type(key) == AUD_UMP_TYPE_MIDI2_CHANNEL_VOICE) {
+    words[0] = aud_ump_midi2_word0(group, AUD_UMP_STATUS_CONTROL_CHANGE,
+                                   channel, controller, 0);
+    numWords = 2;
+  } else {
+    words[0] = aud_ump_midi1_word(group, 0xB0 | channel, controller, 0);
+  }
+  return aud_event_ump(words, numWords, 0, 0);
+}
+
+// Ends what left the graph over a connection that is gone, at the start of the
+// block and as far as there is room; the rest ends with the next one.
+void endHeld(AudGraph* graph) {
+  HeldEvents& held = graph->held;
+  for (uint32_t i = held.count; i > 0 && held.ending > 0; --i) {
+    const HeldEvent& entry = held.events[i - 1];
+    if (!entry.ends) continue;
+    AudEvent event =
+        entry.isPedal ? pedalUpOf(entry.key) : noteOffOf(entry.key);
+    event.port = entry.route.toPort;
+    if (!handOut(graph, entry.route.from, event, 0)) return;
+    held.removeAt(i - 1);
+  }
+}
+
 // Closes the notes at the inputs that lost a connection with the program
-// adopted last. The connection is gone, so no note off comes over it any
-// more; other connections into the same input begin again with their next
-// note on, because the tracker knows the input and not who plays it. It runs
-// behind the postponed events of parked nodes, which may hold a note on that
-// came over the connection, and behind a reset, which takes that one out.
+// adopted last, and has end what left the graph over one that went. The
+// connection is gone, so no note off comes over it any more; other connections
+// into the same input begin again with their next note on, because the tracker
+// knows the input and not who plays it. It runs behind the postponed events of
+// parked nodes, which may hold a note on that came over the connection, and
+// behind a reset, which takes that one out.
 void closeDisconnected(AudGraph* graph) {
   const Program* program = graph->current;
   if (program == nullptr || program->revision == graph->closedRevision) return;
@@ -1756,6 +1846,9 @@ void closeDisconnected(AudGraph* graph) {
     if (input.revision <= graph->closedRevision) continue;
     NodeInstance* instance = program->nodes[input.node].instance;
     if (acceptsEvents(instance)) closeInput(graph, instance, input.port);
+  }
+  for (const EventEdgeId& route : program->closingRoutes) {
+    graph->held.endRoute(route);
   }
   graph->closedRevision = program->revision;
 }
@@ -2225,6 +2318,7 @@ void finishRetirement(AudGraph* graph, uint32_t frames) {
     // The fade can end before the wrapper fills its block: the messages
     // it holds never reach the node, their slots come back now.
     releaseWrapped(graph, instance);
+    graph->held.forgetEmitter(instance->handle);
     for (Edge* edge : program->edges) {
       if (touches(edge, instance)) {
         edge->inactive.store(true, std::memory_order_release);
@@ -2450,9 +2544,7 @@ void emitEvent(AudGraph* graph, void* instance, const AudEvent* event) {
        ++it) {
     const EventRoute& route = *it;
     if (route.toNode == kGraphTarget) {
-      AudEvent routed = *event;
-      routed.port = route.toPort;
-      outputEvent(graph, node.instance->handle, routed, offset);
+      outputEvent(graph, node.instance->handle, route, *event, offset);
       leaves = true;
       continue;
     }
@@ -2717,6 +2809,7 @@ int32_t renderBlock(AudGraph* graph,
   captureTransport(graph, request);
   applyTransportResets(graph);
   closeDisconnected(graph);
+  endHeld(graph);
   deliverPopped(graph);
   popScheduled(graph);
   repeatParams(graph);
