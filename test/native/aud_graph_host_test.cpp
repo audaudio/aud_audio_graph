@@ -677,6 +677,23 @@ AUD_TEST(host_drops_the_direct_events_of_the_document_before) {
   aud_host_destroy(host);
 }
 
+AUD_TEST(host_ends_a_note_on_the_direct_events_of_the_document_before) {
+  TempDir dir;
+  Fixture f(1, 1);
+  AudHost* host = hostOf(f, dir);
+  AUD_CHECK(load(host, kDirectDocument) == AUD_OK);
+  aud_graph_start(f.graph);
+  using Words = std::vector<uint32_t>;
+  const Words on = {noteOn(64).words[0]};
+  const Words off = {noteOff(64).words[0]};
+  AUD_CHECK(handedOut(f, {noteOn(64)}) == on);
+  AUD_CHECK(load(host, "{\"schema\": 1, \"outputChannels\": [1]}") == AUD_OK);
+  // In the block that adopts the document, once; the key comes up later.
+  AUD_CHECK(handedOut(f) == off);
+  AUD_CHECK(handedOut(f, {noteOff(64)}).empty());
+  aud_host_destroy(host);
+}
+
 AUD_TEST(host_keeps_the_direct_connections_the_next_document_names) {
   TempDir dir;
   Fixture f(1, 1);

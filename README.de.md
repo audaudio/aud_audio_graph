@@ -133,7 +133,10 @@ Die Engine hinter `src/aud_audio_graph.h`, gebaut auf den Verträgen von
   Blockanfang und bestätigt die Revision. Entfernte Verbindungen blenden
   über 5 ms aus, neue blenden ein, entfernte Nodes rendern ihren Tail
   (höchstens 10 s), bevor sie freigegeben werden. Eine entfernte
-  Event-Verbindung beendet die Noten an dem Eingang, in den sie führte; die
+  Event-Verbindung beendet die Noten an dem Eingang, in den sie führte, außer
+  sie ist vor dem nächsten Block wieder da; eine, die aus dem Graphen
+  hinausführte, beendet die Noten und löst die Pedale, die über sie
+  hinausgingen, und nichts, was über eine andere hinausging. Die Verbindung
   eines entfernten Nodes bleibt, bis er seine Note-offs weitergegeben hat.
 - Der Realtime-Vertrag (interop-002): eine Parameter- und eine Event-Queue
   mit festen Kapazitäten, die ablehnen statt zu verwerfen, ein Budget pro

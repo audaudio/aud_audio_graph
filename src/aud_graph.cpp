@@ -513,8 +513,8 @@ void collect(AudGraph* graph) {
                routes.end());
 }
 
-// Notes that an event input lost a connection with the program that is
-// published next, once per connection.
+// Notes that an event input, or the host, lost a connection with the program
+// that is published next, once per connection.
 void disconnectInput(AudGraph* graph, const EventEdgeId& id) {
   for (DisconnectedInput& input : graph->disconnected) {
     if (!(input.id == id)) continue;
@@ -528,7 +528,8 @@ void disconnectInput(AudGraph* graph, const EventEdgeId& id) {
 // thread adopted a program without them, their target retired, or they were
 // made again before the realtime thread missed them. What went with an emitter
 // that is gone is kept once per input, so that a graph nobody renders keeps no
-// more of them than it has inputs.
+// more of them than it has inputs. One that led out of the graph keeps its
+// emitter, which tells what it holds there.
 void forgetDisconnected(AudGraph* graph) {
   const uint32_t adopted =
       graph->adoptedRevision.load(std::memory_order_acquire);
@@ -536,11 +537,12 @@ void forgetDisconnected(AudGraph* graph) {
   std::vector<DisconnectedInput> kept;
   for (DisconnectedInput input : graph->disconnected) {
     if (input.revision <= adopted) continue;
-    if (!isLive(instanceOf(graph, input.id.to))) continue;
+    const bool ledOut = input.id.to == AUD_GRAPH_NODE;
+    if (!ledOut && !isLive(instanceOf(graph, input.id.to))) continue;
     if (std::find(events.begin(), events.end(), input.id) != events.end()) {
       continue;
     }
-    if (input.id.from != AUD_GRAPH_NODE &&
+    if (!ledOut && input.id.from != AUD_GRAPH_NODE &&
         !isLive(instanceOf(graph, input.id.from))) {
       input.id.from = kEmitterGone;
       input.id.fromPort = 0;
@@ -558,15 +560,14 @@ void forgetDisconnected(AudGraph* graph) {
   graph->disconnected = std::move(kept);
 }
 
-// Notes the event inputs whose connection the open transaction removed and
-// whose node stays. A connection that goes with its removed emitter is none
-// of them: the emitter keeps the route until it is done and hands its note
+// Notes the event connections the open transaction removed, to a node that
+// stays or out of the graph. A connection that goes with its removed emitter is
+// none of them: the emitter keeps the route until it is done and hands its note
 // offs on.
 void noteDisconnected(AudGraph* graph) {
   const auto& kept = graph->working.events;
   const auto& dropped = graph->workingDroppedEvents;
   for (const EventEdgeId& id : graph->topology.events) {
-    if (id.to == AUD_GRAPH_NODE) continue;
     if (std::find(kept.begin(), kept.end(), id) != kept.end()) continue;
     if (std::find(dropped.begin(), dropped.end(), id) != dropped.end()) {
       continue;
@@ -577,8 +578,9 @@ void noteDisconnected(AudGraph* graph) {
 
 // Lists in a program the inputs that lost a connection and that the realtime
 // thread did not close yet, each once; one whose node retired closes with the
-// node. The route of a retiring emitter that has no place in the order carries nothing any
-// more, so it counts as a removed connection.
+// node. What led out of the graph stands in a list of its own. The route of a
+// retiring emitter that has no place in the order carries nothing any more, so
+// it counts as a removed connection.
 void listClosing(AudGraph* graph, Program* program) {
   auto& zombies = graph->zombieEventEdges;
   for (const EventEdgeId& id : program->lostRoutes) {
@@ -589,6 +591,10 @@ void listClosing(AudGraph* graph, Program* program) {
   forgetDisconnected(graph);
   auto& closing = program->closing;
   for (const DisconnectedInput& input : graph->disconnected) {
+    if (input.id.to == AUD_GRAPH_NODE) {
+      program->closingRoutes.push_back(input.id);
+      continue;
+    }
     const uint32_t port = input.id.toPort;
     for (uint32_t i = 0; i < program->nodes.size(); ++i) {
       if (program->nodes[i].instance->handle != input.id.to) continue;

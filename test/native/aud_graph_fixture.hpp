@@ -884,6 +884,23 @@ inline AudEvent noteOff(uint32_t note, uint32_t port = 0, uint32_t channel = 0) 
   return aud_event_ump(&word, 1, 0, port);
 }
 
+// The first words of the events the next block hands out of the graph, which
+// come all at its start.
+inline std::vector<uint32_t> handedOut(Fixture& f,
+                                       const std::vector<AudEvent>& played = {},
+                                       uint32_t capacity = 16) {
+  std::vector<AudEvent> out(capacity);
+  AudHostRenderRequest request{};
+  AUD_CHECK(f.renderHost(256, out.data(), capacity, &request, played.data(),
+                         static_cast<uint32_t>(played.size())) == AUD_OK);
+  std::vector<uint32_t> words;
+  for (uint32_t i = 0; i < request.num_output_events; ++i) {
+    AUD_CHECK(out[i].sample_offset == 0);
+    words.push_back(out[i].words[0]);
+  }
+  return words;
+}
+
 // The word of a MIDI 1.0 control change.
 inline uint32_t ccWord(uint32_t controller, uint32_t value,
                        uint32_t channel = 0, uint32_t group = 0) {

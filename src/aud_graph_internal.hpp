@@ -395,7 +395,7 @@ struct Edge {
 };
 
 // An event connection that went while its target stays: the engine closes the
-// notes the target got at that input.
+// notes the target got at that input, or what left the graph over it.
 struct DisconnectedInput {
   EventEdgeId id;         // `from` is kEmitterGone once no node has it any more
   uint32_t revision = 0;  // of the program that brings it
@@ -403,6 +403,80 @@ struct DisconnectedInput {
 
 // The emitter of a removed connection that can not be made again.
 constexpr int32_t kEmitterGone = -1;
+
+// A note or a pedal that left the graph over a connection and has not ended.
+struct HeldEvent {
+  EventEdgeId route;
+  // As of a NoteTracker, without the port; of a pedal its controller is in the
+  // place of the note.
+  uint32_t key = 0;
+  bool isPedal = false;
+  bool ends = false;  // the connection went, its end waits for room
+};
+
+// What the graph holds at the event input of its host. A node ends what comes
+// in itself; what left the graph ends here when its connection goes. Each
+// connection holds its own, for the same note may leave over several.
+struct HeldEvents {
+  static constexpr uint32_t kCapacity = 256;
+  uint32_t count = 0;
+  uint32_t ending = 0;  // how many of them end
+  HeldEvent events[kCapacity];
+
+  // Holds an event, once; beyond the capacity it is not held and never ended.
+  void add(const HeldEvent& event) {
+    const uint32_t place = placeOf(event);
+    if (place == kCapacity) return;
+    if (place == count) {
+      count += 1;
+    } else if (events[place].ends) {
+      ending -= 1;  // it began again meanwhile
+    }
+    events[place] = event;
+  }
+
+  // Forgets an event that ended.
+  void remove(const HeldEvent& event) {
+    const uint32_t place = placeOf(event);
+    if (place < count) removeAt(place);
+  }
+
+  void removeAt(uint32_t place) {
+    if (events[place].ends) ending -= 1;
+    events[place] = events[count - 1];
+    count -= 1;
+  }
+
+  // Has everything end that a connection holds.
+  void endRoute(const EventEdgeId& route) {
+    for (uint32_t i = 0; i < count; ++i) {
+      if (events[i].ends || !(events[i].route == route)) continue;
+      events[i].ends = true;
+      ending += 1;
+    }
+  }
+
+  // Forgets what a node that is gone left, unless it ends already.
+  void forgetEmitter(int32_t emitter) {
+    for (uint32_t i = count; i > 0; --i) {
+      const HeldEvent& event = events[i - 1];
+      if (event.route.from == emitter && !event.ends) removeAt(i - 1);
+    }
+  }
+
+ private:
+  // The place of an event, or the first free one.
+  uint32_t placeOf(const HeldEvent& event) const {
+    uint32_t place = 0;
+    while (place < count && !isSame(events[place], event)) ++place;
+    return place;
+  }
+
+  static bool isSame(const HeldEvent& a, const HeldEvent& b) {
+    return NoteTracker::isSame(a.key, b.key) && a.isPedal == b.isPedal &&
+           a.route == b.route;
+  }
+};
 
 // The topology the control thread edits.
 struct Topology {
@@ -500,6 +574,9 @@ struct Program {
   // The inputs that lost a connection with this program or with an earlier
   // one the realtime thread may not have adopted.
   std::vector<ClosingInput> closing;
+  // The same for the connections that led out of the graph, which the program
+  // has no more.
+  std::vector<EventEdgeId> closingRoutes;
   // The routes of retiring emitters that found no place in the order; control
   // thread.
   std::vector<EventEdgeId> lostRoutes;
@@ -688,6 +765,7 @@ struct AudGraph {
   std::atomic<uint32_t> adoptedRevision{0};
   // The program whose closing inputs are closed, realtime thread.
   uint32_t closedRevision = 0;
+  aud::HeldEvents held;  // what left the graph and sounds, realtime thread
 
   // Queues.
   std::unique_ptr<AudSpscQueue<aud::Command>> commands;

@@ -612,6 +612,22 @@ AUD_TEST(host_edit_connects_events) {
   AUD_CHECK(!two->sounding[64]);
 }
 
+AUD_TEST(host_edit_ends_a_note_on_the_direct_events_it_cuts) {
+  Fixture f;
+  Host h(f);
+  using Words = std::vector<uint32_t>;
+  const auto edit = [&](const std::string& op) {
+    return h.edit("[{\"op\": " + quoted(op) +
+                  ", \"from\": \"graph\", \"to\": \"graph\"}]");
+  };
+  AUD_CHECK(edit("connectEvents") == AUD_OK);
+  aud_graph_start(f.graph);
+  AUD_CHECK(handedOut(f, {noteOn(64)}) == Words({noteOn(64).words[0]}));
+  AUD_CHECK(edit("disconnectEvents") == AUD_OK);
+  AUD_CHECK(handedOut(f) == Words({noteOff(64).words[0]}));
+  AUD_CHECK(handedOut(f, {noteOff(64)}).empty());
+}
+
 AUD_TEST(host_edit_changes_the_latency_flag_of_a_connection) {
   Fixture f;
   Host h(f);

@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.8.2 - 2027-01-01
+
+### Fixed
+
+- End the notes that left the graph over an event connection when it is removed,
+by a load, an edit or a transaction: whoever took them never got a note off. The
+sustain and sostenuto pedals that are not up are lifted too
+
 ## 1.8.1 - 2027-01-01
 
 ### Fixed
