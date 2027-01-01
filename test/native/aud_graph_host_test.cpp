@@ -9,6 +9,7 @@
 // stable parameter ids, latency and tail, the events for the host, and
 // every refusal that leaves the graph untouched.
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -120,6 +121,47 @@ bool contains(const char* text, const char* part) {
 
 const aud::Json& at(const aud::Json& list, size_t index) {
   return list.array[index];
+}
+
+// A document of a graph with one mono input and output whose input leads straight to its
+// output, the audio as well as the events.
+const std::string kDirectDocument =
+    R"({"schema": 1, "inputChannels": [1], "outputChannels": [1],
+        "connections": [{"from": "graph", "to": "graph"}],
+        "eventConnections": [{"from": "graph", "to": "graph"}]})";
+
+// The same graph with a node in between: a mixer at half level, an emitter for the events.
+const std::string kHalfDocument =
+    R"({"schema": 1, "inputChannels": [1], "outputChannels": [1],
+        "nodes": [{"id": "mixer", "type": "aud.graph.mixer",
+                   "inputChannels": [1, 1, 1, 1, 1, 1, 1, 1], "outputChannels": [1],
+                   "preset": {"schema": 1, "type": "aud.graph.mixer",
+                              "params": {"master": 0.5}}},
+                  {"id": "echo", "type": "aud.test.emitter"}],
+        "connections": [{"from": "graph", "to": "mixer"}, {"from": "mixer", "to": "graph"}],
+        "eventConnections": [{"from": "graph", "to": "echo"}, {"from": "echo", "to": "graph"}]})";
+
+// The sample that lies farthest from `value`.
+float farthestFrom(float value, const std::vector<float>& samples) {
+  return *std::max_element(samples.begin(), samples.end(), [&](float a, float b) {
+    return std::fabs(a - value) < std::fabs(b - value);
+  });
+}
+
+// Plays ones into the graph.
+void playOnes(Fixture& f) {
+  for (auto& channel : f.in) std::fill(channel.begin(), channel.end(), 1.0f);
+}
+
+// How often an event that comes in leaves the graph again in the same block.
+uint32_t timesHandedOn(Fixture& f, const AudEvent& event) {
+  AudEvent out[4];
+  AudHostRenderRequest request{};
+  AUD_CHECK(f.renderHost(256, out, 4, &request, &event, 1) == AUD_OK);
+  for (uint32_t i = 0; i < request.num_output_events; ++i) {
+    AUD_CHECK(out[i].words[0] == event.words[0]);
+  }
+  return request.num_output_events;
 }
 
 }  // namespace
@@ -532,6 +574,155 @@ AUD_TEST(host_replaces_the_document_while_rendering) {
   AUD_CHECK_NEAR(f.out[0][100], 0.25, 1e-6);
   AUD_CHECK(f.countNotifications(AUD_NOTIFY_NODE_DONE) == 1);
   AUD_CHECK(aud_graph_nodes(f.graph, nullptr, 0) == 1);
+  aud_host_destroy(host);
+}
+
+// ............................................................................
+// Connections from the input of the graph straight to its output: they belong to no node
+
+AUD_TEST(host_drops_the_direct_audio_of_the_document_before) {
+  TempDir dir;
+  Fixture f(1, 1);
+  AudHost* host = hostOf(f, dir);
+  playOnes(f);
+  AUD_CHECK(load(host, kDirectDocument) == AUD_OK);
+  aud_graph_start(f.graph);
+  f.render(256);
+  f.render(256);
+  AUD_CHECK_NEAR(f.out[0][100], 1.0, 1e-6);
+  AUD_CHECK(load(host, kHalfDocument) == AUD_OK);
+  // The direct way fades out while the way through the mixer fades in.
+  const std::vector<float> change = f.renderFrames(512);
+  float largestStep = 0;
+  for (size_t i = 1; i < change.size(); ++i) {
+    largestStep = std::max(largestStep, std::fabs(change[i] - change[i - 1]));
+  }
+  AUD_CHECK(largestStep < 0.01f);
+  AUD_CHECK_NEAR(*std::max_element(change.begin(), change.end()), 1.0, 1e-6);
+  AUD_CHECK_NEAR(change.back(), 0.5, 1e-6);
+  // One that an edit made goes as well.
+  const std::string edit = R"([{"op": "connect", "from": "graph", "to": "graph"}])";
+  uint32_t revision = 0;
+  AUD_CHECK(aud_host_edit(host, edit.data(), edit.size(), &revision) == AUD_OK);
+  AUD_CHECK_NEAR(f.renderFrames(512).back(), 1.5, 1e-6);
+  AUD_CHECK(load(host, kHalfDocument) == AUD_OK);
+  AUD_CHECK_NEAR(f.renderFrames(512).back(), 0.5, 1e-6);
+  // A document without connections is silent.
+  AUD_CHECK(load(host, kDirectDocument) == AUD_OK);
+  AUD_CHECK_NEAR(f.renderFrames(512).back(), 1.0, 1e-6);
+  AUD_CHECK(load(host, "{\"schema\": 1, \"outputChannels\": [1]}") == AUD_OK);
+  AUD_CHECK(f.renderFrames(512).back() == 0.0f);
+  aud_host_destroy(host);
+}
+
+AUD_TEST(host_drops_the_direct_audio_of_one_bus_only) {
+  TempDir dir;
+  const std::vector<uint32_t> mono = {1, 1};
+  Fixture f(1, 1, 256, [&](AudGraphConfig& config) {
+    config.num_input_buses = config.num_output_buses = 2;
+    config.input_channels = config.output_channels = mono.data();
+  });
+  AudHost* host = hostOf(f, dir);
+  const auto document = [](const std::string& connections) {
+    return "{\"schema\": 1, \"inputChannels\": [1, 1], \"outputChannels\": [1, 1], "
+           "\"connections\": [" + connections + "]}";
+  };
+  const std::string first = R"({"from": "graph", "to": "graph"})";
+  const std::string second = R"({"from": "graph", "fromBus": 1, "to": "graph", "toBus": 1})";
+  // The first input carries ones, the second one quarters.
+  std::vector<float> ones(256, 1.0f), quarters(256, 0.25f), a(256), b(256);
+  float* in[] = {ones.data(), quarters.data()};
+  float* out[] = {a.data(), b.data()};
+  const AudAudioBus inputs[] = {{sizeof(AudAudioBus), 1, &in[0]}, {sizeof(AudAudioBus), 1, &in[1]}};
+  const AudAudioBus outputs[] = {{sizeof(AudAudioBus), 1, &out[0]}, {sizeof(AudAudioBus), 1, &out[1]}};
+  const auto render = [&] {
+    AudRenderRequest request = f.renderRequest(256);
+    request.num_input_buses = request.num_output_buses = 2;
+    request.inputs = inputs;
+    request.outputs = outputs;
+    AUD_CHECK(aud_graph_render(f.graph, &request) == AUD_OK);
+  };
+  AUD_CHECK(load(host, document(first + ", " + second)) == AUD_OK);
+  aud_graph_start(f.graph);
+  render();
+  render();
+  AUD_CHECK_NEAR(a[255], 1.0, 1e-6);
+  AUD_CHECK_NEAR(b[255], 0.25, 1e-6);
+  // The one the next document names again plays on, sample by sample.
+  AUD_CHECK(load(host, document(second)) == AUD_OK);
+  for (int block = 0; block < 2; ++block) {
+    render();
+    AUD_CHECK_NEAR(farthestFrom(0.25f, b), 0.25, 1e-6);
+  }
+  AUD_CHECK(a[255] == 0.0f);
+  aud_host_destroy(host);
+}
+
+AUD_TEST(host_drops_the_direct_events_of_the_document_before) {
+  TempDir dir;
+  Fixture f(1, 1);
+  AudHost* host = hostOf(f, dir);
+  AUD_CHECK(load(host, kDirectDocument) == AUD_OK);
+  aud_graph_start(f.graph);
+  AUD_CHECK(timesHandedOn(f, noteOn(64)) == 1);
+  AUD_CHECK(timesHandedOn(f, noteOff(64)) == 1);
+  // Through the emitter only, not beside it as well.
+  AUD_CHECK(load(host, kHalfDocument) == AUD_OK);
+  AUD_CHECK(timesHandedOn(f, noteOn(65)) == 1);
+  AUD_CHECK(timesHandedOn(f, noteOff(65)) == 1);
+  AUD_CHECK(load(host, kDirectDocument) == AUD_OK);
+  f.render(256);
+  AUD_CHECK(load(host, "{\"schema\": 1, \"outputChannels\": [1]}") == AUD_OK);
+  AUD_CHECK(timesHandedOn(f, noteOn(66)) == 0);
+  aud_host_destroy(host);
+}
+
+AUD_TEST(host_keeps_the_direct_connections_the_next_document_names) {
+  TempDir dir;
+  Fixture f(1, 1);
+  AudHost* host = hostOf(f, dir);
+  playOnes(f);
+  AUD_CHECK(load(host, kDirectDocument) == AUD_OK);
+  aud_graph_start(f.graph);
+  f.render(256);
+  f.render(256);
+  // A note that began before the change ends after it, and no sample is missing.
+  AUD_CHECK(timesHandedOn(f, noteOn(64)) == 1);
+  AUD_CHECK(load(host, kDirectDocument) == AUD_OK);
+  AUD_CHECK(timesHandedOn(f, noteOff(64)) == 1);
+  std::vector<float> played(f.out[0].begin(), f.out[0].begin() + 256);
+  const std::vector<float> rest = f.renderFrames(512);
+  played.insert(played.end(), rest.begin(), rest.end());
+  AUD_CHECK_NEAR(farthestFrom(1.0f, played), 1.0, 1e-6);
+  aud_host_destroy(host);
+}
+
+AUD_TEST(host_keeps_the_direct_connections_when_it_refuses_a_document) {
+  TempDir dir;
+  Fixture f(1, 1);
+  AudHost* host = hostOf(f, dir);
+  playOnes(f);
+  AUD_CHECK(load(host, kDirectDocument) == AUD_OK);
+  const std::string before = saved(host);
+  aud_graph_start(f.graph);
+  f.render(256);
+  f.render(256);
+  // Refused when it is read, and refused by the commit, after the graph was changed.
+  const std::string unread = R"({"schema": 1, "outputChannels": [1], "foo": 1})";
+  const std::string cycle =
+      R"({"schema": 1, "inputChannels": [1], "outputChannels": [1],
+          "nodes": [{"id": "a", "type": "aud.graph.filter"}, {"id": "b", "type": "aud.graph.filter"}],
+          "connections": [{"from": "a", "to": "b"}, {"from": "b", "to": "a"},
+                          {"from": "b", "to": "graph"}]})";
+  AUD_CHECK(timesHandedOn(f, noteOn(64)) == 1);
+  AUD_CHECK(load(host, unread) == AUD_ERROR_INVALID_ARGUMENT);
+  AUD_CHECK(load(host, cycle) == AUD_ERROR_CYCLE);
+  AUD_CHECK(saved(host) == before && aud_graph_nodes(f.graph, nullptr, 0) == 0);
+  AUD_CHECK(timesHandedOn(f, noteOff(64)) == 1);
+  std::vector<float> played(f.out[0].begin(), f.out[0].begin() + 256);
+  const std::vector<float> rest = f.renderFrames(512);
+  played.insert(played.end(), rest.begin(), rest.end());
+  AUD_CHECK_NEAR(farthestFrom(1.0f, played), 1.0, 1e-6);
   aud_host_destroy(host);
 }
 

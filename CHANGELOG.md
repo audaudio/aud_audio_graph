@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.8.1 - 2027-01-01
+
+### Fixed
+
+- Drop a connection from an input of the graph straight to its output when
+another document is loaded, audio as well as events: the input was heard beside
+the new document
+
 ## 1.8.0 - 2027-01-01
 
 ### Changed
