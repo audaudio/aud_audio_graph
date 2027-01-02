@@ -346,7 +346,8 @@ AUD_EXPORT void aud_graph_destroy(AudGraph* graph);
 
 // [control] Prepares every instance for a sample rate and a largest block
 // (0 keeps the current value), resets the time filter and the transport
-// snapshot and recompiles the program; AUD_ERROR_STATE while running.
+// snapshot and recompiles the program; AUD_ERROR_STATE while running. What sounds
+// ends as with aud_graph_stop.
 AUD_EXPORT int32_t aud_graph_prepare(AudGraph* graph, double sample_rate,
                                      uint32_t max_frames);
 
@@ -373,7 +374,11 @@ AUD_EXPORT int32_t aud_graph_output_audible(const AudGraph* graph);
 
 // [control] Stops rendering: running notes are closed, notes that wait for a
 // node whose state was saved or loaded are taken out, the transport stops and
-// the time filter resets. Returns when no render is in flight.
+// the time filter resets. What left the graph before ends too, once it renders
+// again: the notes, and the sustain and sostenuto pedals (CC64, CC66) that are
+// not up, straight from its event input with the first block, from a node with
+// the block after the node's next process call, unless the node ends them itself
+// in that call. Returns when no render is in flight.
 AUD_EXPORT int32_t aud_graph_stop(AudGraph* graph);
 
 // [control] The AUD_GRAPH_* state.
@@ -581,7 +586,10 @@ AUD_EXPORT int32_t aud_graph_set_string(AudGraph* graph, int32_t node,
                                         uint32_t key, const char* value);
 
 // [control, one producer] Enqueues a transport request; the provider
-// applies it on the realtime thread at the request's time.
+// applies it on the realtime thread at the request's time. A stop or a seek
+// resets the nodes that ask for it (AUD_NODE_CAP_RESET_ON_STOP, _ON_SEEK): what
+// such a node sent out of the graph before ends as with aud_graph_stop, and
+// nothing else does.
 AUD_EXPORT int32_t aud_graph_transport(AudGraph* graph,
                                        const AudTransportRequest* request);
 

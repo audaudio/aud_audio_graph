@@ -395,7 +395,9 @@ abstract interface class AudGraph implements AudGraphClient {
   /// of [waitLoads]. Blocks like [waitLoads].
   bool waitTasks({Duration timeout = Duration.zero});
 
-  /// Sends [request] to the transport.
+  /// Sends [request] to the transport. A stop or a seek resets the nodes that
+  /// ask for it: the notes and the pedals such a node sent out of the graph
+  /// before end, also those it forgot.
   void transport(AudTransportRequest request);
 
   /// The transport as the realtime thread published it last.
@@ -420,7 +422,8 @@ abstract interface class AudGraph implements AudGraphClient {
   AudGraphState get state;
 
   /// Prepares every instance for a new [sampleRate] or [maxFrames] (null
-  /// keeps the current value); not while running.
+  /// keeps the current value); not while running. What sounds ends as with
+  /// [stop].
   void prepare({double? sampleRate, int? maxFrames});
 
   /// Starts rendering.
@@ -444,7 +447,8 @@ abstract interface class AudGraph implements AudGraphClient {
   bool get outputAudible;
 
   /// Stops rendering: running notes are closed, notes that wait for a node
-  /// whose state was saved or loaded never sound, the transport stops.
+  /// whose state was saved or loaded never sound, the transport stops. The notes
+  /// and the pedals that left the graph before end once it renders again.
   void stop();
 
   /// Destroys the graph and every instance; the stream has to be stopped.

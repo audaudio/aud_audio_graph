@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.8.4 - 2027-01-02
+
+### Fixed
+
+- End what a node sent out of the graph before a stop or a seek of the transport
+reset it, or a stop or a prepare of the graph: a note the node began itself and
+forgot never got a note off. The node may end it in its next process call, the
+engine ends the rest with the block after; sustain and sostenuto pedals that are
+not up are lifted too
+- End what left the graph straight from its event input when the graph stops or
+prepares
+
 ## 1.8.3 - 2027-01-02
 
 ### Fixed
