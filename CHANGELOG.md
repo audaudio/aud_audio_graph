@@ -4,10 +4,13 @@
 
 ### Fixed
 
-- Fix notes that outlive the node that played them
-
-End what a node holds of the node before it when that one is removed: a note the removed node began itself never got a note off, and a sustain or sostenuto pedal it passed on stayed down. Both end with the next block; the events a removed node plays in its tail reach nobody any more
-End with a removed event connection only what came over it, its pedals too: it ended every note at the input it led to and no pedal. A note or a pedal that something else plays into the same input goes on, also when a node is removed
+- End what a node holds of the node before it when that one is removed: a note
+the removed node began itself never got a note off, and a sustain or sostenuto
+pedal it passed on stayed down. Both end with the next block; the events a
+removed node plays in its tail reach nobody any more
+- End with a removed event connection only what came over it, its pedals too: it
+ended every note at the input it led to and no pedal. A note or a pedal that
+something else plays into the same input goes on, also when a node is removed
 
 ## 1.8.4 - 2027-01-02
 
