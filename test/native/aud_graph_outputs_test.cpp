@@ -6,8 +6,9 @@
 
 // The native tests of what the graph holds outside: the notes and the pedals
 // that left it over a connection end when that connection goes, alone or with
-// the node it came from, each once and only those, whoever takes the events and
-// however little room there is.
+// the node it came from, and when that node is reset and does not end them
+// itself, each once and only those, whoever takes the events and however little
+// room there is.
 
 #include <algorithm>
 #include <atomic>
@@ -181,6 +182,177 @@ const AudNodeDescriptor* doubler() {
       emitterWith("aud.test.doubler", &vtable);
   return &descriptor;
 }
+
+// Controllers that have a soloist begin and end a note of its own, which is
+// their value.
+constexpr uint32_t kBegin = 20;
+constexpr uint32_t kEnd = 21;
+
+AudEvent begins(uint32_t note) { return pedal(kBegin, note); }
+AudEvent ends(uint32_t note) { return pedal(kEnd, note); }
+
+// What runs on the control thread while the state of a soloist is saved.
+std::function<void()> g_whileSaved;
+
+// Passes on what it receives and plays notes of its own. A reset has it forget
+// them, unless it is a tidy one: that ends them in its next process call.
+struct Soloist : Emitter {
+  bool isTidy = false;
+  bool wasReset = false;
+  bool plays[128] = {};
+};
+
+template <bool isTidy>
+void* soloistCreate(const AudNodeDescriptor*, const AudHostApi* host) {
+  auto* soloist = new Soloist();
+  soloist->host = host;
+  soloist->isTidy = isTidy;
+  return soloist;
+}
+
+void soloistReset(void* instance, uint32_t) {
+  auto* soloist = static_cast<Soloist*>(instance);
+  soloist->wasReset = true;
+  if (!soloist->isTidy) std::fill_n(soloist->plays, 128, false);
+}
+
+void soloistProcess(void* instance, const AudProcessContext* context) {
+  auto* soloist = static_cast<Soloist*>(instance);
+  for (uint32_t note = 0; soloist->wasReset && note < 128; ++note) {
+    if (soloist->plays[note]) emit(instance, noteOff(note), 0);
+    soloist->plays[note] = false;
+  }
+  soloist->wasReset = false;
+  for (uint32_t i = 0; i < context->num_events; ++i) {
+    const AudEvent& event = context->events[i];
+    const uint32_t word = event.words[0];
+    const uint32_t note = aud_ump_midi1_data2(word);
+    if (word == ccWord(kBegin, note)) {
+      emit(instance, noteOn(note), 0);
+      soloist->plays[note] = true;
+    } else if (word == ccWord(kEnd, note)) {
+      emit(instance, noteOff(note), 0);
+      soloist->plays[note] = false;
+    } else {
+      emit(instance, event, 0);
+    }
+  }
+}
+
+template <bool isTidy>
+const AudNodeVTable* soloistVTable() {
+  static const AudNodeVTable vtable = [] {
+    AudNodeVTable v = processedBy(soloistProcess);
+    v.create = soloistCreate<isTidy>;
+    v.destroy = [](void* instance) { delete static_cast<Soloist*>(instance); };
+    v.reset = soloistReset;
+    v.save_state = [](void*, void*, size_t, size_t* size) -> int32_t {
+      if (g_whileSaved) g_whileSaved();
+      *size = 0;
+      return AUD_OK;
+    };
+    v.load_state = [](void*, const void*, size_t, uint32_t) -> int32_t {
+      return AUD_OK;
+    };
+    return v;
+  }();
+  return &vtable;
+}
+
+constexpr uint32_t kResets =
+    AUD_NODE_CAP_RESET_ON_STOP | AUD_NODE_CAP_RESET_ON_SEEK;
+
+// A soloist the transport resets.
+AudNodeDescriptor soloistWith(const char* typeId, bool isTidy) {
+  AudNodeDescriptor d = emitterWith(
+      typeId, isTidy ? soloistVTable<true>() : soloistVTable<false>());
+  d.capabilities |= kResets | AUD_NODE_CAP_STATE;
+  return d;
+}
+
+const AudNodeDescriptor* soloist(bool isTidy) {
+  static const AudNodeDescriptor forgetful =
+      soloistWith("aud.test.forgetful", false);
+  static const AudNodeDescriptor tidy = soloistWith("aud.test.tidy", true);
+  return isTidy ? &tidy : &forgetful;
+}
+
+// A soloist that needs blocks of the largest size.
+const AudNodeDescriptor* fixedSoloist(bool isTidy) {
+  const auto fixed = [](const char* typeId, bool tidy) {
+    AudNodeDescriptor d = soloistWith(typeId, tidy);
+    d.capabilities &= ~static_cast<uint32_t>(AUD_NODE_CAP_VARIABLE_BLOCK);
+    return d;
+  };
+  static const AudNodeDescriptor forgetful =
+      fixed("aud.test.fixed_forgetful", false);
+  static const AudNodeDescriptor tidy = fixed("aud.test.fixed_tidy", true);
+  return isTidy ? &tidy : &forgetful;
+}
+
+// A soloist the transport does not reset.
+const AudNodeDescriptor* steadySoloist() {
+  static const AudNodeDescriptor descriptor = [] {
+    AudNodeDescriptor d = soloistWith("aud.test.steady", false);
+    d.capabilities &= ~kResets;
+    return d;
+  }();
+  return &descriptor;
+}
+
+// What resets a node.
+enum class Reset { transportStop, transportSeek, graphStop, graphPrepare };
+
+constexpr Reset kTransportResets[] = {Reset::transportStop,
+                                      Reset::transportSeek};
+constexpr Reset kGraphResets[] = {Reset::graphStop, Reset::graphPrepare};
+constexpr Reset kEveryReset[] = {Reset::transportStop, Reset::transportSeek,
+                                 Reset::graphStop, Reset::graphPrepare};
+
+// A playing transport, soloists the graph plays, and what resets them.
+struct ResetFixture : OutputsFixture {
+  explicit ResetFixture(std::function<void(AudGraphConfig&)> tweak = nullptr)
+      : OutputsFixture(std::move(tweak)) {}
+
+  int32_t add(const AudNodeDescriptor* type) {
+    const int32_t node = f.node(registered(type));
+    connect(kGraph, node);
+    connect(node, kGraph);
+    return node;
+  }
+
+  void start() {
+    AUD_CHECK(aud_graph_start(f.graph) == AUD_OK);
+    AUD_CHECK(f.request(AUD_TRANSPORT_REQUEST_START) == AUD_OK);
+    AUD_CHECK(play().empty());
+  }
+
+  // The next block brings the reset.
+  void reset(Reset kind) {
+    if (kind == Reset::transportStop) {
+      AUD_CHECK(f.request(AUD_TRANSPORT_REQUEST_STOP) == AUD_OK);
+    } else if (kind == Reset::transportSeek) {
+      AUD_CHECK(f.request(AUD_TRANSPORT_REQUEST_SEEK, 0, AUD_BEAT_FACTOR) ==
+                AUD_OK);
+    } else {
+      AUD_CHECK(aud_graph_stop(f.graph) == AUD_OK);
+      if (kind == Reset::graphPrepare) {
+        AUD_CHECK(aud_graph_prepare(f.graph, 0, 0) == AUD_OK);
+      }
+      AUD_CHECK(aud_graph_start(f.graph) == AUD_OK);
+    }
+  }
+
+  // Runs the body while a state call keeps the node from its blocks.
+  void whileParked(int32_t node, const std::function<void()>& body) {
+    g_whileSaved = body;
+    uint8_t state = 0;
+    size_t size = 0;
+    AUD_CHECK(aud_graph_node_save_state(f.graph, node, &state, sizeof(state),
+                                        &size) == AUD_OK);
+    g_whileSaved = nullptr;
+  }
+};
 
 }  // namespace
 
@@ -588,6 +760,243 @@ AUD_TEST(removed_connections_out_do_not_pile_up) {
   s.play();
   s.f.commit([] {});
   AUD_CHECK(s.f.graph->disconnected.empty());
+}
+
+// ############################################################################
+// What a node began itself and forgot when it was reset
+
+AUD_TEST(a_reset_ends_the_note_a_node_forgot) {
+  for (const Reset kind : kEveryReset) {
+    ResetFixture s;
+    s.add(soloist(false));
+    s.start();
+    AUD_CHECK(s.play({begins(70), begins(71), ends(71)}) ==
+              Words({on(70), on(71), off(71)}));
+    s.reset(kind);
+    // The node has a block to end it itself, then the graph does, once.
+    AUD_CHECK(s.play().empty());
+    AUD_CHECK(s.play() == Words({off(70)}));
+    AUD_CHECK(s.playBlocks(8).empty());
+    AUD_CHECK(s.f.graph->held.count == 0);
+  }
+}
+
+AUD_TEST(a_node_that_ends_its_notes_at_a_reset_ends_them_once) {
+  for (const Reset kind : kEveryReset) {
+    ResetFixture s;
+    s.add(soloist(true));
+    s.start();
+    s.play({begins(70), noteOn(60)});
+    s.reset(kind);
+    // Its own one, and the one it passed on by the note off it gets.
+    AUD_CHECK(s.play() == Words({off(70), off(60)}));
+    AUD_CHECK(s.playBlocks(8).empty());
+    AUD_CHECK(s.f.graph->held.count == 0);
+  }
+}
+
+AUD_TEST(what_a_node_begins_after_its_reset_goes_on) {
+  for (const Reset kind : kEveryReset) {
+    for (const bool isTidy : {false, true}) {
+      ResetFixture s;
+      s.add(soloist(isTidy));
+      s.start();
+      s.play({begins(70), begins(71)});
+      s.reset(kind);
+      // A new note and one it forgot and strikes again, in the block of the
+      // reset.
+      Words begun = {on(72), on(70)};
+      if (isTidy) begun = {off(70), off(71), on(72), on(70)};
+      AUD_CHECK(s.play({begins(72), begins(70)}) == begun);
+      AUD_CHECK(s.playBlocks(8) == (isTidy ? Words() : Words({off(71)})));
+      AUD_CHECK(s.play({ends(72), ends(70)}) == Words({off(72), off(70)}));
+      AUD_CHECK(s.f.graph->held.count == 0);
+    }
+  }
+}
+
+AUD_TEST(every_reset_ends_what_came_before_it) {
+  ResetFixture s;
+  s.add(soloist(false));
+  s.start();
+  // A reset with every block, and a note with every one of them.
+  for (uint32_t i = 0; i < 6; ++i) {
+    s.reset(Reset::transportSeek);
+    Words expected = {on(60 + i)};
+    if (i > 1) expected.insert(expected.begin(), off(60 + i - 2));
+    AUD_CHECK(s.play({begins(60 + i)}) == expected);
+  }
+  AUD_CHECK(s.playBlocks(8) == Words({off(64)}));
+}
+
+AUD_TEST(a_reset_of_the_transport_ends_nothing_else) {
+  for (const Reset kind : kTransportResets) {
+    ResetFixture s;
+    s.connect(kGraph, kGraph);
+    s.add(soloist(false));
+    s.add(steadySoloist());
+    s.start();
+    s.play({begins(70), noteOn(60)});
+    s.reset(kind);
+    // The node that was reset ends the note it got.
+    AUD_CHECK(s.play() == Words({off(60)}));
+    AUD_CHECK(s.playBlocks(8) == Words({off(70)}));
+    // The direct connection and the node that was not reset play on.
+    AUD_CHECK(s.f.graph->held.count == 3);
+  }
+}
+
+AUD_TEST(a_node_with_fixed_blocks_has_one_of_its_own_to_end_its_notes) {
+  for (const Reset kind : kEveryReset) {
+    for (const bool isTidy : {false, true}) {
+      // The node gets every fourth block of the graph one of its own.
+      ResetFixture s(
+          [](AudGraphConfig& config) { config.max_frames = 4 * 256; });
+      s.add(fixedSoloist(isTidy));
+      s.start();
+      AUD_CHECK(s.playBlocks(3).empty());
+      AUD_CHECK(s.play({begins(70)}).empty());
+      AUD_CHECK(s.playBlocks(3) == Words({on(70)}));
+      s.reset(kind);
+      AUD_CHECK(s.playBlocks(3).empty());
+      AUD_CHECK(s.play() == (isTidy ? Words({off(70)}) : Words()));
+      AUD_CHECK(s.play() == (isTidy ? Words() : Words({off(70)})));
+      AUD_CHECK(s.playBlocks(12).empty());
+      AUD_CHECK(s.f.graph->held.count == 0);
+    }
+  }
+}
+
+AUD_TEST(a_reset_that_waits_for_a_parked_node_ends_what_it_forgets) {
+  for (const Reset kind : kTransportResets) {
+    for (const bool isTidy : {false, true}) {
+      ResetFixture s;
+      const int32_t node = s.add(soloist(isTidy));
+      s.start();
+      s.play({begins(70)});
+      s.whileParked(node, [&] {
+        s.reset(kind);
+        AUD_CHECK(s.playBlocks(3).empty());
+      });
+      AUD_CHECK(s.play() == (isTidy ? Words({off(70)}) : Words()));
+      AUD_CHECK(s.play() == (isTidy ? Words() : Words({off(70)})));
+      AUD_CHECK(s.playBlocks(8).empty());
+      AUD_CHECK(s.f.graph->held.count == 0);
+    }
+  }
+}
+
+AUD_TEST(a_reset_lifts_the_pedals_that_hold_notes) {
+  for (const Reset kind : kEveryReset) {
+    ResetFixture s;
+    s.add(soloist(false));
+    s.start();
+    s.play({pedal(64, 127), pedal(66, 127), pedal(64, 127, 2), pedal(67, 127),
+            begins(70)});
+    s.reset(kind);
+    // One that the player lifts in the block of the reset and one that goes
+    // down there again.
+    AUD_CHECK(s.play({pedal(66, 0), pedal(64, 90, 2)}) ==
+              Words({ccWord(66, 0), ccWord(64, 90, 2)}));
+    AUD_CHECK(sorted(s.play()) == sorted({off(70), ccWord(64, 0)}));
+    AUD_CHECK(s.playBlocks(8).empty());
+    AUD_CHECK(s.play({pedal(64, 0, 2)}) == Words({ccWord(64, 0, 2)}));
+    AUD_CHECK(s.f.graph->held.count == 0);
+  }
+}
+
+AUD_TEST(a_node_that_passes_its_events_on_ends_them_once_at_a_reset) {
+  static const AudNodeDescriptor kPasses = [] {
+    AudNodeDescriptor d = emitterWith("aud.test.passes", &kEmitterVTable);
+    d.capabilities |= kResets | AUD_NODE_CAP_PASSES_EVENTS;
+    return d;
+  }();
+  for (const Reset kind : kEveryReset) {
+    ResetFixture s;
+    s.add(&kPasses);
+    s.start();
+    s.play({noteOn(60), pedal(64, 127)});
+    s.reset(kind);
+    // The engine ends the note for it at once, the pedal as for any other node.
+    AUD_CHECK(s.play() == Words({off(60)}));
+    AUD_CHECK(s.play() == Words({ccWord(64, 0)}));
+    AUD_CHECK(s.playBlocks(8).empty());
+    AUD_CHECK(s.f.graph->held.count == 0);
+  }
+}
+
+AUD_TEST(a_stop_of_the_graph_ends_the_note_of_a_node_without_a_reset) {
+  static const AudNodeVTable kVTable = [] {
+    AudNodeVTable v = *beginner()->vtable;
+    v.reset = nullptr;
+    return v;
+  }();
+  static const AudNodeDescriptor kNoReset =
+      emitterWith("aud.test.no_reset", &kVTable);
+  for (const Reset kind : kGraphResets) {
+    ResetFixture s;
+    const int32_t node = s.f.node(s.registered(&kNoReset));
+    s.connect(node, kGraph);
+    AUD_CHECK(aud_graph_start(s.f.graph) == AUD_OK);
+    AUD_CHECK(s.play() == Words({on(70)}));
+    s.reset(kind);
+    AUD_CHECK(s.playBlocks(8) == Words({off(70)}));
+  }
+}
+
+AUD_TEST(what_a_node_forgot_waits_for_room_outside) {
+  for (const Reset kind : kEveryReset) {
+    ResetFixture s;
+    s.add(soloist(false));
+    s.start();
+    s.play({begins(70), begins(71), begins(72)});
+    s.reset(kind);
+    AUD_CHECK(s.play({}, 1).empty());
+    Words ended;
+    for (int i = 0; i < 3; ++i) {
+      const Words words = s.play({}, 1);
+      AUD_CHECK(words.size() == 1);
+      ended.insert(ended.end(), words.begin(), words.end());
+    }
+    AUD_CHECK(sorted(ended) == Words({off(70), off(71), off(72)}));
+    AUD_CHECK(s.playBlocks(8).empty());
+    AUD_CHECK(s.f.stats().events_dropped == 0);
+  }
+}
+
+AUD_TEST(a_node_that_goes_after_its_reset_ends_its_notes_once) {
+  for (const Reset kind : kEveryReset) {
+    for (const int blocks : {0, 1, 2}) {
+      ResetFixture s;
+      const int32_t node = s.add(soloist(false));
+      s.start();
+      s.play({begins(70)});
+      s.reset(kind);
+      Words ended = s.playBlocks(blocks);
+      s.remove(node);
+      const Words rest = s.playBlocks(8);
+      ended.insert(ended.end(), rest.begin(), rest.end());
+      AUD_CHECK(ended == Words({off(70)}));
+      AUD_CHECK(s.f.graph->held.count == 0);
+    }
+  }
+}
+
+AUD_TEST(a_stop_of_the_graph_ends_what_left_over_a_direct_connection) {
+  for (const Reset kind : kGraphResets) {
+    ResetFixture s;
+    s.connect(kGraph, kGraph);
+    s.start();
+    s.play({noteOn(60), noteOn(61), noteOff(61), pedal(64, 127)});
+    s.reset(kind);
+    // At the start of the first block, in front of what plays there.
+    Words words = s.play({noteOn(60)});
+    AUD_CHECK(words.size() == 3 && words.back() == on(60));
+    words.pop_back();
+    AUD_CHECK(sorted(words) == sorted({off(60), ccWord(64, 0)}));
+    AUD_CHECK(s.playBlocks(8).empty());
+    AUD_CHECK(s.f.graph->held.count == 1);
+  }
 }
 
 namespace {

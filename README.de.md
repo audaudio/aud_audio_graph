@@ -153,7 +153,12 @@ Die Engine hinter `src/aud_audio_graph.h`, gebaut auf den Verträgen von
   Event-Eingang geführt und beim Ausscheiden, beim Stopp und beim Reset
   geschlossen, oder für einen Eingang mit `aud_graph_close_notes`,
   verlustbehaftete Taps, ein Benachrichtigungs-Thread, der den
-  Control-Thread weckt.
+  Control-Thread weckt. Was ein Node vor einem Stopp oder Reset aus dem Graphen
+  hinausgab, endet ebenfalls, auch eine selbst begonnene Note und ein Pedal: Der
+  Node kann es in seinem nächsten Process-Aufruf beenden, den Rest beendet die
+  Engine mit dem Block danach. Was vom Event-Eingang des Graphen direkt zu seinem
+  Ausgang ging, endet mit dem ersten Block nach einem Stopp oder Prepare des
+  Graphen, nicht mit dem Transport.
 - Der Lebenszyklus (lifecycle-001): created, prepared, running,
   suspended, stopped, disposed; ein erneutes Prepare für eine neue
   Abtastrate oder Blockgröße.

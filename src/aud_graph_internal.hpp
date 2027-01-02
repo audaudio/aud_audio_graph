@@ -332,6 +332,9 @@ struct NodeInstance {
   // runs before the node's next process call.
   uint32_t pendingReset = kNoReset;
   bool rtParked = false;  // the last block skipped the node
+  // It was reset: its next process call is the one to end what it sent out of
+  // the graph before.
+  bool rtReset = false;
   // The last block a stop or a reset took out the notes that waited.
   uint64_t takenOutBlock = UINT64_MAX;
   bool rtStopped = false;        // the transport was stopped at the last block
@@ -411,12 +414,13 @@ struct HeldEvent {
   // place of the note.
   uint32_t key = 0;
   bool isPedal = false;
-  bool ends = false;  // the connection went, its end waits for room
+  bool ends = false;  // it ends with the next block that has room
 };
 
 // What the graph holds at the event input of its host. A node ends what comes
-// in itself; what left the graph ends here when its connection goes. Each
-// connection holds its own, for the same note may leave over several.
+// in itself; what left the graph ends here when its connection goes, or when its
+// node was reset and does not end it. Each connection holds its own, for the
+// same note may leave over several.
 struct HeldEvents {
   static constexpr uint32_t kCapacity = 256;
   uint32_t count = 0;
@@ -450,13 +454,24 @@ struct HeldEvents {
   // Has everything end that a connection holds.
   void endRoute(const EventEdgeId& route) {
     for (uint32_t i = 0; i < count; ++i) {
-      if (events[i].ends || !(events[i].route == route)) continue;
-      events[i].ends = true;
-      ending += 1;
+      if (events[i].route == route) end(events[i]);
+    }
+  }
+
+  // Has everything end that left the graph from a node, or from its own input.
+  void endFrom(int32_t node) {
+    for (uint32_t i = 0; i < count; ++i) {
+      if (events[i].route.from == node) end(events[i]);
     }
   }
 
  private:
+  void end(HeldEvent& event) {
+    if (event.ends) return;
+    event.ends = true;
+    ending += 1;
+  }
+
   // The place of an event, or the first free one.
   uint32_t placeOf(const HeldEvent& event) const {
     uint32_t place = 0;

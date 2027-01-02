@@ -679,8 +679,10 @@ void takeOutWaitingNotes(AudGraph* graph, NodeInstance* instance, uint32_t node)
 }
 
 // Closes the notes of a node for a stop, a prepare or a reset: its own, or
-// those a node that passes its events on handed out of the graph.
+// those a node that passes its events on handed out of the graph. What else it
+// sent out of the graph it may end in its next process call (processNode).
 void closeHeldNotes(AudGraph* graph, NodeInstance* instance, uint32_t node) {
+  instance->rtReset = true;
   if (instance->rtParked && acceptsEvents(instance)) {
     takeOutWaitingNotes(graph, instance, node);
   }
@@ -1747,7 +1749,8 @@ void drainCommands(AudGraph* graph) {
 // reach them at the start of the first block after the restart. Every
 // node closes its own notes, a node that passes its events on only those
 // it handed out of the graph (ticket 37). The notes that waited for a parked
-// node are taken out.
+// node are taken out. What went from the input of the graph straight out of it
+// has no node to end it and ends with this block.
 void closePendingNotes(AudGraph* graph) {
   if (!graph->closeNotesPending) return;
   graph->closeNotesPending = false;
@@ -1756,6 +1759,7 @@ void closePendingNotes(AudGraph* graph) {
   for (uint32_t i = 0; i < program->nodes.size(); ++i) {
     closeHeldNotes(graph, program->nodes[i].instance, i);
   }
+  graph->held.endFrom(AUD_GRAPH_NODE);
 }
 
 // Hands the events postponed for parked nodes to the block, at its start,
@@ -1817,8 +1821,9 @@ AudEvent pedalUpOf(uint32_t key) {
   return aud_event_ump(words, numWords, 0, 0);
 }
 
-// Ends what left the graph over a connection that is gone, at the start of the
-// block and as far as there is room; the rest ends with the next one.
+// Ends what left the graph over a connection that is gone or from a node that
+// was reset, at the start of the block and as far as there is room; the rest
+// ends with the next one.
 void endHeld(AudGraph* graph) {
   HeldEvents& held = graph->held;
   for (uint32_t i = held.count; i > 0 && held.ending > 0; --i) {
@@ -2083,6 +2088,20 @@ void runMix(AudGraph* graph, const Job& job, uint32_t frames) {
   }
 }
 
+// Calls the process function of a node. After a reset, what the node sent out of
+// the graph before ends, a pedal too: the node may end it itself in this call,
+// or begin it again; what is left of it ends with the next block (endHeld). So
+// nothing ends twice, and a node with a fixed block or one that was parked gets
+// its call before the graph ends anything for it.
+void processNode(AudGraph* graph, NodeInstance* instance,
+                 const AudProcessContext& context) {
+  if (instance->rtReset) {
+    instance->rtReset = false;
+    graph->held.endFrom(instance->handle);
+  }
+  instance->descriptor->vtable->process(instance->instance, &context);
+}
+
 // Re-blocks a node without AUD_NODE_CAP_VARIABLE_BLOCK (graph-002).
 void runWrapped(AudGraph* graph, NodeInstance* instance,
                 const AudProcessContext& context) {
@@ -2129,7 +2148,7 @@ void runWrapped(AudGraph* graph, NodeInstance* instance,
     inner.outputs = w.outputBuses.empty() ? nullptr : w.outputBuses.data();
     inner.num_events = w.numEvents;
     inner.events = w.events.data();
-    instance->descriptor->vtable->process(instance->instance, &inner);
+    processNode(graph, instance, inner);
     for (uint32_t i = 0; i < w.numEvents; ++i) releaseMessage(graph, w.events[i]);
     w.fill = 0;
     w.numEvents = 0;
@@ -2226,7 +2245,7 @@ void runNode(AudGraph* graph, const Job& job, uint32_t frames) {
   if (instance->wrapper) {
     runWrapped(graph, instance, context);
   } else {
-    instance->descriptor->vtable->process(instance->instance, &context);
+    processNode(graph, instance, context);
     for (uint32_t i = 0; i < numEvents; ++i) {
       releaseMessage(graph, graph->nodeEvents[i]);
     }
