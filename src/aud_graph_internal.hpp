@@ -185,7 +185,7 @@ struct EventOrigin {
 
   // Sent to the node itself, or made by the engine.
   static constexpr int32_t kNoConnection = -1;
-  // The connection went meanwhile.
+  // The connection went meanwhile, or the node it came from was reset.
   static constexpr int32_t kGone = -2;
 
   bool isGone() const { return from == kGone; }
@@ -207,7 +207,7 @@ struct HeldInputs {
   // The notes of a tracker and the two pedals of the channels of one group.
   static constexpr uint32_t kCapacity = NoteTracker::kCapacity + 32;
   uint32_t count = 0;
-  uint32_t gone = 0;  // how many of them came over a connection that went
+  uint32_t gone = 0;  // how many of them end, unless somebody else holds them
   HeldInput events[kCapacity];
 
   // Holds an event, once; beyond the capacity it is not held, and ends only as
@@ -266,6 +266,13 @@ struct HeldInputs {
       origin = {EventOrigin::kGone, 0};
       gone += 1;
     }
+  }
+
+  // Marks what came from a node, over any connection.
+  void markLostFrom(int32_t node) {
+    markLost([node](const EventOrigin& origin, uint32_t) {
+      return origin.from != node;
+    });
   }
 };
 
@@ -435,8 +442,7 @@ struct NodeInstance {
   // runs before the node's next process call.
   uint32_t pendingReset = kNoReset;
   bool rtParked = false;  // the last block skipped the node
-  // It was reset: its next process call is the one to end what it sent out of
-  // the graph before.
+  // It was reset: its next process call is the one to end what it sent before.
   bool rtReset = false;
   // The last block a stop or a reset took out the notes that waited.
   uint64_t takenOutBlock = UINT64_MAX;
