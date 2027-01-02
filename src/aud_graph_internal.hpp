@@ -13,6 +13,7 @@
 #ifndef AUD_GRAPH_INTERNAL_HPP
 #define AUD_GRAPH_INTERNAL_HPP
 
+#include <algorithm>
 #include <atomic>
 #include <condition_variable>
 #include <cstddef>
@@ -21,6 +22,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <tuple>
 #include <vector>
 
 #include "aud_abi.h"
@@ -165,6 +167,105 @@ struct NoteTracker {
     uint32_t place = 0;
     while (place < count && !isSame(notes[place], key)) ++place;
     return place;
+  }
+};
+
+// The key of a pedal that holds notes: as of a note, its controller with this bit
+// in the place of the note.
+constexpr uint32_t kPedalKey = 0x8000;
+
+// ............................................................................
+// What a node holds of each of the connections that lead to it
+
+// The connection an event came to a node over; where it led to are the node and
+// the port of the event.
+struct EventOrigin {
+  int32_t from = kNoConnection;  // a node, or AUD_GRAPH_NODE
+  uint32_t port = 0;
+
+  // Sent to the node itself, or made by the engine.
+  static constexpr int32_t kNoConnection = -1;
+  // The connection went meanwhile.
+  static constexpr int32_t kGone = -2;
+
+  bool isGone() const { return from == kGone; }
+  bool operator==(const EventOrigin& other) const {
+    return from == other.from && port == other.port;
+  }
+};
+
+// A note or a pedal a node got and that has not ended.
+struct HeldInput {
+  EventOrigin origin;
+  uint32_t key = 0;  // with the input it came in on in the port
+};
+
+// What a node holds, by who began it: a note two of them play is held by both,
+// and the node gets one note off for it. The note trackers tell what sounds and
+// not who plays it.
+struct HeldInputs {
+  // The notes of a tracker and the two pedals of the channels of one group.
+  static constexpr uint32_t kCapacity = NoteTracker::kCapacity + 32;
+  uint32_t count = 0;
+  uint32_t gone = 0;  // how many of them came over a connection that went
+  HeldInput events[kCapacity];
+
+  // Holds an event, once; beyond the capacity it is not held, and ends only as
+  // the one who plays it says.
+  void begin(uint32_t key, const EventOrigin& origin) {
+    uint32_t place = 0;
+    while (place < count && !(events[place].origin == origin &&
+                              NoteTracker::isSame(events[place].key, key))) {
+      ++place;
+    }
+    if (place == kCapacity) return;
+    if (place == count) {
+      count += 1;
+      gone += origin.isGone() ? 1 : 0;
+    }
+    events[place] = {origin, key};
+  }
+
+  // Forgets what ended, whoever held it.
+  void end(uint32_t key) {
+    for (uint32_t i = count; i > 0; --i) {
+      if (NoteTracker::isSame(events[i - 1].key, key)) removeAt(i - 1);
+    }
+  }
+
+  // Forgets every note; the pedals stay.
+  void endNotes() {
+    for (uint32_t i = count; i > 0; --i) {
+      if ((events[i - 1].key & kPedalKey) == 0) removeAt(i - 1);
+    }
+  }
+
+  // The others keep their order, in which they began.
+  void removeAt(uint32_t place) {
+    gone -= events[place].origin.isGone() ? 1 : 0;
+    std::copy(events + place + 1, events + count, events + place);
+    count -= 1;
+  }
+
+  // Whether somebody else holds the same as an entry.
+  bool isShared(uint32_t place) const {
+    for (uint32_t i = 0; i < count; ++i) {
+      if (i != place && NoteTracker::isSame(events[i].key, events[place].key)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  // Marks what came over a connection `isThere` does not know.
+  template <class IsThere>
+  void markLost(IsThere&& isThere) {
+    for (uint32_t i = 0; i < count; ++i) {
+      EventOrigin& origin = events[i].origin;
+      if (isThere(origin, events[i].key & 0xff)) continue;
+      origin = {EventOrigin::kGone, 0};
+      gone += 1;
+    }
   }
 };
 
@@ -326,6 +427,8 @@ struct NodeInstance {
   // The notes a node that passes its events on handed out of the graph,
   // each with the output it left on in the port of its key (ticket 37).
   NoteTracker passedNotes;
+  // The notes and the pedals the node got, by the connection they came over.
+  HeldInputs heldInputs;
   bool rtRetired = false;
   bool rtDone = false;
   // A transport reset that came while the node was parked (ticket 20); it
@@ -371,8 +474,15 @@ struct EventEdgeId {
   uint32_t toPort = 0;
 
   bool operator==(const EventEdgeId& other) const {
-    return from == other.from && fromPort == other.fromPort &&
-           to == other.to && toPort == other.toPort;
+    return order() == other.order();
+  }
+  bool operator<(const EventEdgeId& other) const {
+    return order() < other.order();
+  }
+
+ private:
+  std::tuple<int32_t, uint32_t, int32_t, uint32_t> order() const {
+    return {from, fromPort, to, toPort};
   }
 };
 
@@ -397,30 +507,16 @@ struct Edge {
   std::atomic<bool> inactive{false};
 };
 
-// An event connection that went while its target stays: the engine closes the
-// notes the target got at that input, or what left the graph over it.
-struct DisconnectedInput {
-  EventEdgeId id;         // `from` is kEmitterGone once no node has it any more
-  uint32_t revision = 0;  // of the program that brings it
-};
-
-// The emitter of a removed connection that can not be made again.
-constexpr int32_t kEmitterGone = -1;
-
 // A note or a pedal that left the graph over a connection and has not ended.
 struct HeldEvent {
   EventEdgeId route;
-  // As of a NoteTracker, without the port; of a pedal its controller is in the
-  // place of the note.
-  uint32_t key = 0;
-  bool isPedal = false;
+  uint32_t key = 0;   // the key of what is held, without the port
   bool ends = false;  // it ends with the next block that has room
 };
 
-// What the graph holds at the event input of its host. A node ends what comes
-// in itself; what left the graph ends here when its connection goes, or when its
-// node was reset and does not end it. Each connection holds its own, for the
-// same note may leave over several.
+// What the graph holds at the event input of its host. It ends here when its
+// connection goes, or when its node was reset and does not end it. Each
+// connection holds its own, for the same note may leave over several.
 struct HeldEvents {
   static constexpr uint32_t kCapacity = 256;
   uint32_t count = 0;
@@ -451,10 +547,11 @@ struct HeldEvents {
     count -= 1;
   }
 
-  // Has everything end that a connection holds.
-  void endRoute(const EventEdgeId& route) {
+  // Has everything end that left over a connection `isThere` does not know.
+  template <class IsThere>
+  void endLost(IsThere&& isThere) {
     for (uint32_t i = 0; i < count; ++i) {
-      if (events[i].route == route) end(events[i]);
+      if (!isThere(events[i].route)) end(events[i]);
     }
   }
 
@@ -480,8 +577,7 @@ struct HeldEvents {
   }
 
   static bool isSame(const HeldEvent& a, const HeldEvent& b) {
-    return NoteTracker::isSame(a.key, b.key) && a.isPedal == b.isPedal &&
-           a.route == b.route;
+    return NoteTracker::isSame(a.key, b.key) && a.route == b.route;
   }
 };
 
@@ -537,13 +633,6 @@ struct EventRoute {
   uint32_t toPort = 0;
 };
 
-// A DisconnectedInput inside a program.
-struct ClosingInput {
-  uint32_t node = 0;  // program node index
-  uint32_t port = 0;
-  uint32_t revision = 0;
-};
-
 // A node inside a program.
 struct ProgramNode {
   NodeInstance* instance = nullptr;
@@ -578,17 +667,16 @@ struct Program {
   std::vector<Edge*> fadeOut;  // retiring edges
   std::vector<NodeInstance*> retire;  // instances newly retired
   std::vector<EventRoute> routes;     // sorted by (fromNode, fromPort)
-  // The inputs that lost a connection with this program or with an earlier
-  // one the realtime thread may not have adopted.
-  std::vector<ClosingInput> closing;
-  // The same for the connections that led out of the graph, which the program
-  // has no more.
-  std::vector<EventEdgeId> closingRoutes;
-  // The routes of retiring emitters that found no place in the order; control
-  // thread.
-  std::vector<EventEdgeId> lostRoutes;
+  // The event connections, sorted: what is held over one that is not among them
+  // ends. The input of a node is cut to what the key of a note has of it.
+  std::vector<EventEdgeId> connections;
   // The block events one event of the graph's event output becomes.
   uint32_t graphFanout = 0;
+
+  bool has(const EventEdgeId& connection) const {
+    return std::binary_search(connections.begin(), connections.end(),
+                              connection);
+  }
 };
 
 // ............................................................................
@@ -653,6 +741,7 @@ struct BlockEvent {
   // among those of the same time.
   double due = 0;
   uint32_t lateRank = 0;
+  EventOrigin origin;
   AudEvent event{};
 };
 
@@ -666,6 +755,7 @@ struct Place {
 
 struct EmittedEvent {
   AudEvent event{};
+  EventOrigin origin;
   uint32_t next = UINT32_MAX;
 };
 
@@ -674,6 +764,7 @@ struct EmittedEvent {
 struct DeferredEvent {
   NodeInstance* instance = nullptr;
   AudEvent event{};
+  EventOrigin origin;
 };
 
 struct NodeRange {
@@ -744,21 +835,9 @@ struct AudGraph {
   aud::NodeInstance* creating = nullptr;
   std::vector<std::unique_ptr<aud::Edge>> edges;
   std::vector<std::unique_ptr<aud::Edge>> zombieEdges;
-  // The event connections of retiring emitters to living nodes: a
-  // retiring node keeps them until it is done, so that the note offs it
-  // forwards while it closes its notes arrive (ticket 26).
-  std::vector<aud::EventEdgeId> zombieEventEdges;
   aud::Topology topology;
   aud::Topology working;
   std::vector<int32_t> workingRemoved;
-  // The event connections the removals of the open transaction dropped:
-  // only these become routes of a retiring emitter, one the transaction
-  // disconnected itself does not (ticket 26).
-  std::vector<aud::EventEdgeId> workingDroppedEvents;
-  // The connections that went, until the program that brought them is adopted
-  // - a pending program another one replaces takes none along - or until they
-  // are made again before that.
-  std::vector<aud::DisconnectedInput> disconnected;
   bool transactionOpen = false;
   uint32_t nextRevision = 1;
   uint32_t outputLatency = 0;
@@ -770,8 +849,9 @@ struct AudGraph {
   std::atomic<aud::Program*> retired[aud::kRetiredPrograms]{};
   aud::Program* current = nullptr;  // realtime thread
   std::atomic<uint32_t> adoptedRevision{0};
-  // The program whose closing inputs are closed, realtime thread.
-  uint32_t closedRevision = 0;
+  // The program whose connections were compared with what is held, realtime
+  // thread.
+  uint32_t comparedRevision = 0;
   aud::HeldEvents held;  // what left the graph and sounds, realtime thread
 
   // Queues.
@@ -853,6 +933,7 @@ struct AudGraph {
   uint32_t numBlockEvents = 0;
   uint64_t blockSerial = 0;  // counts the blocks of the realtime thread
   std::vector<AudEvent> nodeEvents;
+  std::vector<aud::EventOrigin> nodeOrigins;  // of each of them
   std::vector<aud::EmittedEvent> emitted;
   uint32_t numEmitted = 0;
   std::vector<aud::DeferredEvent> deferred;  // of parked nodes

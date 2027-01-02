@@ -102,7 +102,8 @@ types of the graph with their parameters.
   (`AUD_GRAPH_MAX_EVENT_SOURCES`); messages to nodes of at most 16
   arguments and 1000 bytes; a scheduler lookahead of 10 s; a tail of at
   most 10 s for removed nodes; note trackers of 256 notes per node, all
-  its event inputs together; an
+  its event inputs together; 288 notes and pedals per node that end with the
+  connection they came over, one that two connections play counts twice; an
   arena of 3 × `max_events_per_block` + 768 entries for the events the
   nodes emit in a block - beyond it they are dropped and counted.
 - Offline renders are not recorded in the render load.
@@ -130,11 +131,11 @@ The engine behind `src/aud_audio_graph.h`, built on the contracts of
   adopts it at the next block start and acknowledges the revision. Removed
   connections fade out over 5 ms, new ones fade in, removed nodes render
   their tail (at most 10 s) before they are freed. A removed event
-  connection ends the notes at the input of the node it led to, unless it is
-  made again before the next block; one that led out of the graph ends the notes
-  and lifts the pedals that left over it, and nothing that left over another.
-  The connection of a removed node to another node stays until the node has
-  handed on its note offs; one out of the graph ends at once.
+  connection, alone or with the node it came from, ends the notes and lifts the
+  sustain and sostenuto pedals that went over it, into a node or out of the
+  graph, unless it is made again before the next block. What something else plays
+  into the same input goes on, also the same note. The events a removed node
+  plays in its tail reach nobody.
 - The realtime contract (interop-002): a parameter queue and an event queue
   with fixed capacities that refuse instead of dropping, a per-block budget,
   a time-ordered scheduler with a 10 s lookahead for events in sample, host
@@ -145,10 +146,9 @@ The engine behind `src/aud_audio_graph.h`, built on the contracts of
   the order they came - note offs first, note ons last -, those of one
   render request too (ticket 37), of two values of a parameter the one set
   last, running notes tracked per event input and closed on
-  retirement, stop and reset, when an event connection to their input is
-  removed and when the control thread closes an input
-  (`aud_graph_close_notes`), lossy taps, a notification thread that wakes
-  the control thread. What a node sent out of the graph before a stop or a reset
+  retirement, stop and reset and when the control thread closes an input
+  (`aud_graph_close_notes`), and per connection, with which they end,
+  lossy taps, a notification thread that wakes the control thread. What a node sent out of the graph before a stop or a reset
   ends as well, a note it began itself and a pedal too: the node may end it in
   its next process call, the engine ends the rest with the block after. What went
   straight from the event input of the graph to its output ends with the first
@@ -328,9 +328,7 @@ scheduler and before the host's events.
   dropped and counted -, then the notes of the event input it plays close,
   also one that still waits for a parked target, and CC64 = 0 and CC66 = 0
   lift the pedals the source delivered; the notes of the target's other inputs
-  go on. A removed target gets the pedal offs with its note offs; the routes
-  of a retiring node to living nodes stay until it is done, so the note offs a
-  pass-through node forwards arrive downstream.
+  go on. A removed target gets the pedal offs with its note offs.
 - `aud_graph_destroy_event_source` retires the source; the realtime
   thread releases the notes and lets go at its next block
   (`AUD_NOTIFY_SOURCE_DONE`), `aud_graph_take_notifications` frees it. A

@@ -493,14 +493,14 @@ AUD_EXPORT int32_t aud_graph_connect_events(AudGraph* graph, int32_t from,
                                             uint32_t from_port, int32_t to,
                                             uint32_t to_port);
 
-// [control] Removes an event connection inside the open transaction. The notes
-// that sound at the input of a node end with the next block, those of other
-// connections to the same input too: the engine knows the input a note came in
-// on and not who plays it. Of a connection out of the graph, to node 0, what
-// left over it ends and nothing else: its notes, and the sustain and sostenuto
-// pedals (CC64, CC66) that are not up. What finds no room in the event output
-// of the host ends with the block after. A connection made again before the next
-// block was never gone.
+// [control] Removes an event connection inside the open transaction. What went
+// over it, into a node or to node 0 out of the graph, ends with the next block:
+// its notes, and the sustain and sostenuto pedals (CC64, CC66) that are not up.
+// What something else plays into the same input of a node goes on, also the same
+// note or pedal, until it is ended there or the last one that holds it goes. What
+// finds no room in the block or in the event output of the host ends with the
+// block after, as does what waited for a node whose state was saved or loaded. A
+// connection made again before the next block was never gone.
 AUD_EXPORT int32_t aud_graph_disconnect_events(AudGraph* graph, int32_t from,
                                                uint32_t from_port, int32_t to,
                                                uint32_t to_port);
@@ -509,10 +509,10 @@ AUD_EXPORT int32_t aud_graph_disconnect_events(AudGraph* graph, int32_t from,
 // go with it, the instance retires at the commit and is freed once its
 // fade or tail has passed (AUD_NOTIFY_NODE_DONE). A node that never
 // rendered is freed at once. The commit cancels the loads of the node
-// (ticket 25; see Loads). What left the graph over its event connections ends
-// with the next block, as with aud_graph_disconnect_events, also a note the node
-// began itself; what it plays after that stays inside the graph. A node behind it
-// gets its events until it is done; a note it never ends goes on there.
+// (ticket 25; see Loads). What went over its event connections, into the nodes
+// behind it or out of the graph, ends with the next block, as with
+// aud_graph_disconnect_events, also a note the node began itself; the events it
+// plays after that, in its tail, reach nobody.
 AUD_EXPORT int32_t aud_graph_remove_node(AudGraph* graph, int32_t node);
 
 // [control] Compiles the topology and publishes the program; returns the

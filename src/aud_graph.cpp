@@ -502,121 +502,11 @@ void collect(AudGraph* graph) {
       ++it;
     }
   }
-  // An event route of a retiring emitter goes with either of its ends.
-  auto& routes = graph->zombieEventEdges;
-  routes.erase(std::remove_if(routes.begin(), routes.end(),
-                              [graph](const EventEdgeId& id) {
-                                return instanceOf(graph, id.from) == nullptr ||
-                                       instanceOf(graph, id.to) == nullptr;
-                              }),
-               routes.end());
-}
-
-// Notes that an event input, or the host, lost a connection with the program
-// that is published next, once per connection.
-void disconnectInput(AudGraph* graph, const EventEdgeId& id) {
-  for (DisconnectedInput& input : graph->disconnected) {
-    if (!(input.id == id)) continue;
-    input.revision = graph->nextRevision;
-    return;
-  }
-  graph->disconnected.push_back({id, graph->nextRevision});
-}
-
-// Forgets the connections that went and need no closing any more: the realtime
-// thread adopted a program without them, their target retired, or they were
-// made again before the realtime thread missed them. What went with an emitter
-// that is gone is kept once per input, so that a graph nobody renders keeps no
-// more of them than it has inputs. One that led out of the graph keeps its
-// emitter, which tells what it holds there.
-void forgetDisconnected(AudGraph* graph) {
-  const uint32_t adopted =
-      graph->adoptedRevision.load(std::memory_order_acquire);
-  const auto& events = graph->topology.events;
-  std::vector<DisconnectedInput> kept;
-  for (DisconnectedInput input : graph->disconnected) {
-    if (input.revision <= adopted) continue;
-    const bool ledOut = input.id.to == AUD_GRAPH_NODE;
-    if (!ledOut && !isLive(instanceOf(graph, input.id.to))) continue;
-    if (std::find(events.begin(), events.end(), input.id) != events.end()) {
-      continue;
-    }
-    if (!ledOut && input.id.from != AUD_GRAPH_NODE &&
-        !isLive(instanceOf(graph, input.id.from))) {
-      input.id.from = kEmitterGone;
-      input.id.fromPort = 0;
-    }
-    const auto same = std::find_if(kept.begin(), kept.end(),
-                                   [&input](const DisconnectedInput& other) {
-                                     return other.id == input.id;
-                                   });
-    if (same == kept.end()) {
-      kept.push_back(input);
-    } else {
-      same->revision = std::max(same->revision, input.revision);
-    }
-  }
-  graph->disconnected = std::move(kept);
-}
-
-// Notes the event connections the open transaction removed, to a node that
-// stays or out of the graph. One to a node that goes with its removed emitter is
-// none of them: the emitter keeps the route until it is done and hands its note
-// offs on. One out of the graph is: what left over it ends at once.
-void noteDisconnected(AudGraph* graph) {
-  const auto& kept = graph->working.events;
-  const auto& dropped = graph->workingDroppedEvents;
-  for (const EventEdgeId& id : graph->topology.events) {
-    if (std::find(kept.begin(), kept.end(), id) != kept.end()) continue;
-    if (id.to != AUD_GRAPH_NODE &&
-        std::find(dropped.begin(), dropped.end(), id) != dropped.end()) {
-      continue;
-    }
-    disconnectInput(graph, id);
-  }
-}
-
-// Lists in a program the inputs that lost a connection and that the realtime
-// thread did not close yet, each once; one whose node retired closes with the
-// node. What led out of the graph stands in a list of its own. The route of a
-// retiring emitter that has no place in the order carries nothing any more, so
-// it counts as a removed connection.
-void listClosing(AudGraph* graph, Program* program) {
-  auto& zombies = graph->zombieEventEdges;
-  for (const EventEdgeId& id : program->lostRoutes) {
-    zombies.erase(std::remove(zombies.begin(), zombies.end(), id),
-                  zombies.end());
-    disconnectInput(graph, id);
-  }
-  forgetDisconnected(graph);
-  auto& closing = program->closing;
-  for (const DisconnectedInput& input : graph->disconnected) {
-    if (input.id.to == AUD_GRAPH_NODE) {
-      program->closingRoutes.push_back(input.id);
-      continue;
-    }
-    const uint32_t port = input.id.toPort;
-    for (uint32_t i = 0; i < program->nodes.size(); ++i) {
-      if (program->nodes[i].instance->handle != input.id.to) continue;
-      const auto same = std::find_if(closing.begin(), closing.end(),
-                                     [i, port](const ClosingInput& other) {
-                                       return other.node == i &&
-                                              other.port == port;
-                                     });
-      if (same == closing.end()) {
-        closing.push_back({i, port, input.revision});
-      } else {
-        same->revision = std::max(same->revision, input.revision);
-      }
-      break;
-    }
-  }
 }
 
 // Publishes a compiled program; the realtime thread adopts it at the next
 // block start.
 void publish(AudGraph* graph, Program* program) {
-  listClosing(graph, program);
   program->revision = graph->nextRevision++;
   graph->hasProgram = true;
   graph->outputLatency = program->outputLatency;
@@ -1214,6 +1104,7 @@ AUD_EXPORT AudGraph* aud_graph_create(const AudGraphConfig* config) {
   // connection it leaves on; beyond the arena it is dropped and counted.
   graph->emitted.resize(graph->blockEvents.size());
   graph->nodeEvents.resize(graph->blockEvents.size() + graph->emitted.size());
+  graph->nodeOrigins.resize(graph->nodeEvents.size());
   graph->deferred.resize(graph->nodeEvents.size());
   graph->nodeRanges.resize(c.max_nodes);
   prepareRealtime(graph);
@@ -1548,7 +1439,6 @@ AUD_EXPORT int32_t aud_graph_begin(AudGraph* graph) {
   collect(graph);
   graph->working = graph->topology;
   graph->workingRemoved.clear();
-  graph->workingDroppedEvents.clear();
   graph->transactionOpen = true;
   return AUD_OK;
 }
@@ -1641,13 +1531,9 @@ AUD_EXPORT int32_t aud_graph_remove_node(AudGraph* graph, int32_t node) {
                              }),
               audio.end());
   auto& events = graph->working.events;
-  auto& dropped = graph->workingDroppedEvents;
   events.erase(std::remove_if(events.begin(), events.end(),
-                              [node, &dropped](const EventEdgeId& id) {
-                                const bool drop =
-                                    id.from == node || id.to == node;
-                                if (drop) dropped.push_back(id);
-                                return drop;
+                              [node](const EventEdgeId& id) {
+                                return id.from == node || id.to == node;
                               }),
                events.end());
   return AUD_OK;
@@ -1673,39 +1559,14 @@ AUD_EXPORT int32_t aud_graph_commit(AudGraph* graph) {
     retiring.push_back(instance);
   }
   for (int32_t handle : dropped) dropInstance(graph, handle);
-  // A retiring emitter keeps the event routes to the nodes that stay
-  // which its removal dropped, as its audio edges stay, until it is done:
-  // the note offs it forwards while its notes close still arrive (ticket
-  // 26). A route the transaction disconnected is gone, and so is one out of
-  // the graph: the engine ends itself what left over it.
-  std::vector<EventEdgeId> zombies;
-  for (NodeInstance* instance : retiring) {
-    for (const EventEdgeId& id : graph->workingDroppedEvents) {
-      if (id.from != instance->handle || id.to == instance->handle ||
-          id.to == AUD_GRAPH_NODE) {
-        continue;
-      }
-      const auto& removed = graph->workingRemoved;
-      if (std::find(removed.begin(), removed.end(), id.to) != removed.end()) {
-        continue;
-      }
-      zombies.push_back(id);
-    }
-  }
-  const size_t zombiesBefore = graph->zombieEventEdges.size();
-  graph->zombieEventEdges.insert(graph->zombieEventEdges.end(), zombies.begin(),
-                                 zombies.end());
   int32_t error = AUD_OK;
   Program* program = compileProgram(graph, graph->working, &error);
   if (program == nullptr) {
     for (NodeInstance* instance : retiring) instance->retired = false;
-    graph->zombieEventEdges.resize(zombiesBefore);
     return error;
   }
-  noteDisconnected(graph);
   graph->topology = graph->working;
   graph->workingRemoved.clear();
-  graph->workingDroppedEvents.clear();
   graph->transactionOpen = false;
   // What a removed node still loads is heard nowhere (ticket 25).
   for (NodeInstance* instance : retiring) {
@@ -1720,7 +1581,6 @@ AUD_EXPORT int32_t aud_graph_rollback(AudGraph* graph) {
   if (!graph->transactionOpen) return AUD_ERROR_STATE;
   graph->transactionOpen = false;
   graph->workingRemoved.clear();
-  graph->workingDroppedEvents.clear();
   return AUD_OK;
 }
 

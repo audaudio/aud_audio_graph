@@ -239,42 +239,6 @@ class Compiler {
       if (from == nodeIndex_.end() || to == nodeIndex_.end()) continue;
       link(readerVertex_[from->second], writerVertex_[to->second]);
     }
-    linkRetiringEmitters();
-  }
-
-  // A retiring emitter runs before the nodes it still hands note offs to:
-  // behind them, what it emits would reach nobody. A route that new connections
-  // turned into a cycle gives no order and is lost.
-  void linkRetiringEmitters() {
-    for (const EventEdgeId& id : graph_->zombieEventEdges) {
-      const auto from = nodeIndex_.find(id.from);
-      const auto to = nodeIndex_.find(id.to);
-      if (from == nodeIndex_.end() || to == nodeIndex_.end()) continue;
-      if (!instanceAt(from->second)->retired) continue;
-      const uint32_t emitter = readerVertex_[from->second];
-      const uint32_t target = writerVertex_[to->second];
-      if (reaches(target, emitter)) {
-        program_->lostRoutes.push_back(id);
-      } else {
-        link(emitter, target);
-      }
-    }
-  }
-
-  // Whether a path of links leads from one vertex to another.
-  bool reaches(uint32_t from, uint32_t to) const {
-    std::vector<bool> seen(vertices_.size(), false);
-    std::vector<uint32_t> open = {from};
-    while (!open.empty()) {
-      const uint32_t v = open.back();
-      open.pop_back();
-      if (v == to) return true;
-      if (seen[v]) continue;
-      seen[v] = true;
-      const auto& next = vertices_[v].successors;
-      open.insert(open.end(), next.begin(), next.end());
-    }
-    return false;
   }
 
   Vertex vertex(uint32_t node, bool writer) const {
@@ -685,18 +649,6 @@ class Compiler {
 
   void buildRoutes() {
     for (const EventEdgeId& id : topology_.events) addRoute(id);
-    // The routes of retiring emitters stay while the emitter is in the
-    // program (ticket 26); an end that is gone drops the route.
-    for (const EventEdgeId& id : graph_->zombieEventEdges) {
-      const auto from = nodeIndex_.find(id.from);
-      if (from == nodeIndex_.end() || !instanceAt(from->second)->retired) {
-        continue;
-      }
-      if (nodeIndex_.count(id.to) == 0) continue;
-      const auto& lost = program_->lostRoutes;
-      if (std::find(lost.begin(), lost.end(), id) != lost.end()) continue;
-      addRoute(id);
-    }
     std::sort(program_->routes.begin(), program_->routes.end(),
               [](const EventRoute& a, const EventRoute& b) {
                 return a.fromNode < b.fromNode ||
@@ -707,6 +659,12 @@ class Compiler {
         program_->graphFanout += 1;
       }
     }
+    auto& connections = program_->connections;
+    connections = topology_.events;
+    for (EventEdgeId& id : connections) {
+      if (id.to != AUD_GRAPH_NODE) id.toPort &= 0xff;
+    }
+    std::sort(connections.begin(), connections.end());
   }
 
   // Adds the route of an event connection whose ends are in the program.

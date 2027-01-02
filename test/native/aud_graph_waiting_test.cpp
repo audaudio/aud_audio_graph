@@ -241,10 +241,11 @@ AUD_TEST(a_removed_connection_closes_what_a_parked_node_waits_for) {
   p.f.commit([&] {
     aud_graph_disconnect_events(p.f.graph, p.emitter, 0, p.node, 0);
   });
+  // The four that waited, and with the block after them one note off for 62.
   p.f.render(64);
-  AUD_CHECK(p.held() == 0);
-  // The four that waited and one note off for 62.
-  AUD_CHECK(g_lastPreset->events == before + 5);
+  AUD_CHECK(g_lastPreset->events == before + 4 && p.held() == 1);
+  p.f.render(64);
+  AUD_CHECK(g_lastPreset->events == before + 5 && p.held() == 0);
 }
 
 // ############################################################################

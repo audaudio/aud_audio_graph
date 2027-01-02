@@ -104,7 +104,10 @@ Node-Typen des Graphen mit ihren Parametern.
   (`AUD_GRAPH_MAX_EVENT_SOURCES`); Nachrichten an Nodes mit höchstens 16
   Argumenten und 1000 Bytes; eine Vorausschau des Schedulers von 10 s;
   ein Tail von höchstens 10 s für entfernte Nodes; Note-Tracker mit 256
-  Noten pro Node, alle Event-Eingänge zusammen; ein Bereich von 3 × `max_events_per_block` + 768
+  Noten pro Node, alle Event-Eingänge zusammen; 288 Noten und Pedale pro
+  Node, die mit der Verbindung enden, über die sie kamen, wobei eine, die zwei
+  Verbindungen spielen, doppelt zählt; ein Bereich von
+  3 × `max_events_per_block` + 768
   Einträgen für die Events, die die Nodes in einem Block emittieren -
   darüber hinaus werden sie verworfen und gezählt.
 - Offline-Renders zählen in der Render-Last nicht.
@@ -133,12 +136,12 @@ Die Engine hinter `src/aud_audio_graph.h`, gebaut auf den Verträgen von
   Blockanfang und bestätigt die Revision. Entfernte Verbindungen blenden
   über 5 ms aus, neue blenden ein, entfernte Nodes rendern ihren Tail
   (höchstens 10 s), bevor sie freigegeben werden. Eine entfernte
-  Event-Verbindung beendet die Noten an dem Eingang, in den sie führte, außer
-  sie ist vor dem nächsten Block wieder da; eine, die aus dem Graphen
-  hinausführte, beendet die Noten und löst die Pedale, die über sie
-  hinausgingen, und nichts, was über eine andere hinausging. Die Verbindung
-  eines entfernten Nodes zu einem anderen bleibt, bis er seine Note-offs
-  weitergegeben hat; eine aus dem Graphen hinaus endet sofort.
+  Event-Verbindung, allein oder mit dem Node, von dem sie kam, beendet die Noten
+  und löst die Sustain- und Sostenuto-Pedale, die über sie gingen, in einen Node
+  oder aus dem Graphen hinaus, außer sie ist vor dem nächsten Block wieder da.
+  Was etwas anderes in denselben Eingang spielt, klingt weiter, auch dieselbe
+  Note. Die Events, die ein entfernter Node in seinem Tail spielt, erreichen
+  niemanden.
 - Der Realtime-Vertrag (interop-002): eine Parameter- und eine Event-Queue
   mit festen Kapazitäten, die ablehnen statt zu verwerfen, ein Budget pro
   Block, ein zeitgeordneter Scheduler mit 10 s Vorausschau für Events in
@@ -151,7 +154,8 @@ Die Engine hinter `src/aud_audio_graph.h`, gebaut auf den Verträgen von
   Note-Ons zuletzt -, auch die eines Render-Requests (Ticket 37), von zwei
   Werten eines Parameters der zuletzt gesetzte, klingende Noten je
   Event-Eingang geführt und beim Ausscheiden, beim Stopp und beim Reset
-  geschlossen, oder für einen Eingang mit `aud_graph_close_notes`,
+  geschlossen, oder für einen Eingang mit `aud_graph_close_notes`, und je
+  Verbindung, mit der sie enden,
   verlustbehaftete Taps, ein Benachrichtigungs-Thread, der den
   Control-Thread weckt. Was ein Node vor einem Stopp oder Reset aus dem Graphen
   hinausgab, endet ebenfalls, auch eine selbst begonnene Note und ein Pedal: Der
@@ -347,9 +351,7 @@ geleert, nach dem Scheduler und vor den Events des Hosts.
   Event-Eingangs, den die Quelle spielt, auch eine, die noch auf ein geparktes
   Ziel wartet, und CC64 = 0 und CC66 = 0 heben die Pedale, die sie geliefert
   hat; die Noten der anderen Eingänge des Ziels klingen weiter. Ein entfernter
-  Ziel-Node bekommt die Pedal-offs mit seinen Note-offs; die Routen eines
-  abtretenden Nodes zu lebenden Nodes bleiben, bis er fertig ist, damit die
-  Note-offs eines Pass-through-Nodes stromabwärts ankommen.
+  Ziel-Node bekommt die Pedal-offs mit seinen Note-offs.
 - `aud_graph_destroy_event_source` zieht die Quelle zurück; der
   Realtime-Thread gibt die Noten frei und lässt beim nächsten Block los
   (`AUD_NOTIFY_SOURCE_DONE`), `aud_graph_take_notifications` gibt sie

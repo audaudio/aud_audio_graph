@@ -491,50 +491,20 @@ AUD_TEST(a_connection_made_again_hides_no_other_that_went) {
   s.disconnect(0, 2);
   s.disconnect(1, 2);
   s.connect(0, 2);
-  AUD_CHECK(sorted(s.render()) ==
-            Notes({{2, 0, false, 60}, {2, 0, false, 64}}));
+  AUD_CHECK(s.render(3) == Notes({{2, 0, false, 64}}));
+  s.play(0, noteOff(60));
+  AUD_CHECK(s.render() == Notes({{2, 0, false, 60}}));
 }
 
-AUD_TEST(removed_connections_do_not_pile_up_without_a_block) {
-  // No block renders, so that no program is ever adopted.
-  EmittersFixture s;
-  for (int i = 0; i < 50; ++i) {
-    s.disconnect(0, 2);
-    s.connect(0, 2);
-  }
-  AUD_CHECK(s.f.graph->disconnected.empty());
-  // Emitters that come and go leave one entry at the input they led to.
-  for (int i = 0; i < 50; ++i) {
-    const int32_t emitter = s.f.node("aud.test.emitter");
-    const auto route = [&](bool connect) {
-      const auto call =
-          connect ? aud_graph_connect_events : aud_graph_disconnect_events;
-      s.f.commit([&] { call(s.f.graph, emitter, 0, s.node, 4); });
-    };
-    route(true);
-    route(false);
-    s.f.commit([&] { aud_graph_remove_node(s.f.graph, emitter); });
-  }
-  AUD_CHECK(s.f.graph->disconnected.size() == 1);
-  s.disconnect(0, 2);
-  AUD_CHECK(s.f.graph->disconnected.size() == 2);
-  s.render();
-  s.f.commit([] {});
-  AUD_CHECK(s.f.graph->disconnected.empty());
-}
-
-AUD_TEST(a_removed_connection_closes_the_input_it_shared) {
-  // The tracker knows the input and not who plays it: the note of the other
-  // connection closes too, its next one sounds.
+AUD_TEST(a_removed_connection_leaves_the_notes_of_others_at_its_input) {
   EmittersFixture s(2);
   s.play(0, noteOn(60));
   s.play(1, noteOn(64));
   s.render();
   s.disconnect(0, 2);
-  AUD_CHECK(sorted(s.render()) ==
-            Notes({{2, 0, false, 60}, {2, 0, false, 64}}));
-  s.play(1, noteOn(65));
-  AUD_CHECK(s.render() == Notes({{2, 0, true, 65}}));
+  AUD_CHECK(s.render(3) == Notes({{2, 0, false, 60}}));
+  s.play(1, noteOff(64));
+  AUD_CHECK(s.render() == Notes({{2, 0, false, 64}}));
 }
 
 AUD_TEST(a_removed_connection_of_the_graph_closes_what_the_host_played) {
@@ -552,7 +522,8 @@ AUD_TEST(a_removed_connection_of_the_graph_closes_what_the_host_played) {
 
 AUD_TEST(a_removed_connection_closes_a_note_a_parked_node_waits_for) {
   // While a state call runs the node gets no events: a note on that came over
-  // the connection meanwhile is postponed, and closes behind itself.
+  // the connection meanwhile is postponed; the node gets it and its note off
+  // with the block after.
   Fixture f;
   const int32_t emitter = f.node("aud.test.emitter");
   const int32_t preset = f.node("aud.test.preset");
@@ -576,6 +547,7 @@ AUD_TEST(a_removed_connection_closes_a_note_a_parked_node_waits_for) {
   f.commit([&] {
     aud_graph_disconnect_events(f.graph, emitter, 0, preset, 0);
   });
+  f.render(64);
   f.render(64);
   AUD_CHECK(g_lastPreset->events == 2 && g_lastPreset->held() == 0);
 }
