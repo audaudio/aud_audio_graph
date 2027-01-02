@@ -725,7 +725,8 @@ external int aud_graph_state(ffi.Pointer<AudGraph> graph);
 /// again: the notes, and the sustain and sostenuto pedals (CC64, CC66) that are
 /// not up, straight from its event input with the first block, from a node with
 /// the block after the node's next process call, unless the node ends them itself
-/// in that call. Returns when no render is in flight.
+/// in that call. The pedals a node passed on to another node lift there the same
+/// way. Returns when no render is in flight.
 @ffi.Native<ffi.Int32 Function(ffi.Pointer<AudGraph>)>()
 external int aud_graph_stop(ffi.Pointer<AudGraph> graph);
 
@@ -838,9 +839,10 @@ external int aud_graph_timing(
 
 /// [control, one producer] Enqueues a transport request; the provider
 /// applies it on the realtime thread at the request's time. A stop or a seek
-/// resets the nodes that ask for it (AUD_NODE_CAP_RESET_ON_STOP, _ON_SEEK): what
-/// such a node sent out of the graph before ends as with aud_graph_stop, and
-/// nothing else does.
+/// resets the nodes that ask for it (AUD_NODE_CAP_RESET_ON_STOP, _ON_SEEK): the
+/// notes and the pedals such a node sent before, out of the graph or to other
+/// nodes, end as with aud_graph_stop, also those it forgot. Everything else goes
+/// on, also the same note or pedal from somewhere else at the same input.
 @ffi.Native<
   ffi.Int32 Function(
     ffi.Pointer<AudGraph>,

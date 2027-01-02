@@ -148,11 +148,13 @@ The engine behind `src/aud_audio_graph.h`, built on the contracts of
   last, running notes tracked per event input and closed on
   retirement, stop and reset and when the control thread closes an input
   (`aud_graph_close_notes`), and per connection, with which they end,
-  lossy taps, a notification thread that wakes the control thread. What a node sent out of the graph before a stop or a reset
-  ends as well, a note it began itself and a pedal too: the node may end it in
-  its next process call, the engine ends the rest with the block after. What went
-  straight from the event input of the graph to its output ends with the first
-  block after a stop or a prepare of the graph, not with the transport.
+  lossy taps, a notification thread that wakes the control thread. What a node
+  sent before a stop or a reset, out of the graph or to other nodes, ends as
+  well, a note it began itself and a pedal too: the node may end it in its next
+  process call, the engine ends the rest with the block after. What something
+  else plays into the same input goes on. What went straight from the event
+  input of the graph to its output ends with the first block after a stop or a
+  prepare of the graph, not with the transport.
 - The lifecycle (lifecycle-001): created, prepared, running, suspended,
   stopped, disposed; a re-prepare for a new sample rate or block size.
 - Time (time-001): the stream's host times feed the filter of the core,

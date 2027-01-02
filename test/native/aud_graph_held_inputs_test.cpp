@@ -15,6 +15,7 @@
 
 #include "aud_audio_graph.h"
 #include "aud_graph_fixture.hpp"
+#include "aud_graph_held_fixture.hpp"
 #include "aud_graph_internal.hpp"
 #include "aud_test.hpp"
 
@@ -22,46 +23,10 @@ using namespace aud_test_fixture;
 
 namespace {
 
-constexpr int32_t kGraph = AUD_GRAPH_NODE;
-
-using Words = std::vector<uint32_t>;
-using Events = std::vector<AudEvent>;
-
-uint32_t on(uint32_t note) { return noteOn(note).words[0]; }
-uint32_t off(uint32_t note) { return noteOff(note).words[0]; }
-
-Words sorted(Words words) {
-  std::sort(words.begin(), words.end());
-  return words;
-}
-
-AudEvent pedal(uint32_t controller, uint32_t value) {
-  const uint32_t word = ccWord(controller, value);
-  return aud_event_ump(&word, 1, 0, 0);
-}
-
-// A MIDI 2.0 message of channel 3 in group 1, its value in the second word.
-AudEvent midi2(uint32_t status, uint32_t index, uint32_t value) {
-  const uint32_t words[2] = {aud_ump_midi2_word0(1, status, 3, index, 0),
-                             value};
-  return aud_event_ump(words, 2, 0, 0);
-}
-
 void emit(const AudHostApi* host, void* instance, AudEvent event,
           uint32_t port = 0) {
   event.port = port;
   host->emit_event(host->host, instance, &event);
-}
-
-// A node type of these tests: the emitter with a process call of its own.
-AudNodeDescriptor typeWith(const char* typeId, const AudNodeVTable* vtable) {
-  static const AudEventPortDescriptor outputs[] = {kEventOut[0], kEventOut[0]};
-  AudNodeDescriptor descriptor = kEmitterDescriptor;
-  descriptor.type_id = typeId;
-  descriptor.vtable = vtable;
-  descriptor.num_event_outputs = 2;
-  descriptor.event_outputs = outputs;
-  return descriptor;
 }
 
 // Begins note 70 in its first block and never ends it.
@@ -85,7 +50,7 @@ const AudNodeDescriptor* forgetful() {
     return v;
   }();
   static const AudNodeDescriptor descriptor =
-      typeWith("aud.test.forgetful", &vtable);
+      emitterWith("aud.test.forgetful", &vtable);
   return &descriptor;
 }
 
@@ -103,7 +68,7 @@ const AudNodeDescriptor* playsItsTail() {
     return v;
   }();
   static const AudNodeDescriptor descriptor = [] {
-    AudNodeDescriptor d = typeWith("aud.test.plays_its_tail", &vtable);
+    AudNodeDescriptor d = emitterWith("aud.test.plays_its_tail", &vtable);
     d.capabilities |= AUD_NODE_CAP_TAIL;
     return d;
   }();
@@ -124,7 +89,18 @@ const AudNodeDescriptor* twice() {
     return v;
   }();
   static const AudNodeDescriptor descriptor =
-      typeWith("aud.test.twice", &vtable);
+      emitterWith("aud.test.twice", &vtable);
+  return &descriptor;
+}
+
+// A recorder the transport does not reset.
+const AudNodeDescriptor* steadyRecorder() {
+  static const AudNodeDescriptor descriptor = [] {
+    AudNodeDescriptor d = kRecorderDescriptor;
+    d.type_id = "aud.test.steady_recorder";
+    d.capabilities &= ~kResets;
+    return d;
+  }();
   return &descriptor;
 }
 
@@ -136,8 +112,15 @@ struct BehindFixture {
 
   explicit BehindFixture(std::function<void(AudGraphConfig&)> tweak = nullptr)
       : f(0, 1, 256, std::move(tweak)) {
-    recorder = f.node("aud.test.recorder");
+    recorder = f.node(registered(steadyRecorder()));
     heardBy = g_recorders.back();
+  }
+
+  // Registers a node type of these tests and returns its id.
+  const char* registered(const AudNodeDescriptor* type) {
+    const AudHostApi* host = aud_graph_host_api(f.graph);
+    AUD_CHECK(host->register_node_type(host->host, type) == AUD_OK);
+    return type->type_id;
   }
 
   // A node in front of the recorder.
@@ -148,9 +131,7 @@ struct BehindFixture {
   }
 
   int32_t front(const AudNodeDescriptor* type) {
-    const AudHostApi* host = aud_graph_host_api(f.graph);
-    AUD_CHECK(host->register_node_type(host->host, type) == AUD_OK);
-    return front(type->type_id);
+    return front(registered(type));
   }
 
   void connect(int32_t from, int32_t to, uint32_t port = 0) {
@@ -502,6 +483,359 @@ AUD_TEST(an_input_beyond_those_a_note_key_tells_apart_loses_nothing) {
   f.commit([&] { aud_graph_remove_node(f.graph, other); });
   f.render(256);
   AUD_CHECK(g_records.size() == 1);
+}
+
+// ############################################################################
+// What a node holds of one that is reset
+
+namespace {
+
+// A playing transport, and a soloist it resets in front of the recorder, which
+// it does not reset.
+struct ResetFixture : BehindFixture {
+  int32_t node = 0;
+
+  explicit ResetFixture(const AudNodeDescriptor* type = soloist(false),
+                        std::function<void(AudGraphConfig&)> tweak = nullptr)
+      : BehindFixture(std::move(tweak)) {
+    node = front(type);
+  }
+
+  void start() {
+    AUD_CHECK(aud_graph_start(f.graph) == AUD_OK);
+    AUD_CHECK(f.request(AUD_TRANSPORT_REQUEST_START) == AUD_OK);
+    AUD_CHECK(hear().empty());
+  }
+
+  // The next block brings the reset.
+  void reset(Reset kind) { resetBy(f, kind); }
+
+  void whileParked(int32_t parked, const std::function<void()>& body) {
+    whileSaved(f, parked, body);
+  }
+};
+
+// Passes its events on by the terms of the ABI, on both of its outputs: the
+// engine forgets its notes at a reset and gives it no note off.
+const AudNodeDescriptor* passesTwice() {
+  static const AudNodeDescriptor descriptor = [] {
+    AudNodeDescriptor d = emitterWith("aud.test.passes_twice", twice()->vtable);
+    d.capabilities |= kResets | AUD_NODE_CAP_PASSES_EVENTS;
+    return d;
+  }();
+  return &descriptor;
+}
+
+}  // namespace
+
+AUD_TEST(a_note_a_node_forgot_at_a_reset_ends_behind_it) {
+  for (const Reset kind : kTransportResets) {
+    ResetFixture s;
+    s.start();
+    AUD_CHECK(s.send(s.node, {begins(70), begins(71), ends(71)}) ==
+              Words({on(70), on(71), off(71)}));
+    s.reset(kind);
+    // The node has a block to end it itself, then the graph does, once.
+    AUD_CHECK(s.hear().empty());
+    AUD_CHECK(s.hear() == Words({off(70)}));
+    AUD_CHECK(s.hear(8).empty());
+    AUD_CHECK(s.held().count == 0);
+  }
+  // A stop or a prepare of the graph closes the input of every node at once.
+  for (const Reset kind : kGraphResets) {
+    ResetFixture s;
+    s.start();
+    s.send(s.node, {begins(70)});
+    s.reset(kind);
+    AUD_CHECK(s.hear() == Words({off(70)}));
+    AUD_CHECK(s.hear(8).empty());
+    AUD_CHECK(s.held().count == 0);
+  }
+}
+
+AUD_TEST(a_note_a_node_forgot_at_a_reset_ends_in_every_node_and_outside) {
+  for (const Reset kind : kTransportResets) {
+    ResetFixture s;
+    // A node between, that passes the note to the recorder and outside.
+    const int32_t between = s.front(steadySoloist());
+    s.connect(s.node, between);
+    s.connect(between, kGraph);
+    s.start();
+    AUD_CHECK(handedOut(s.f, {}, 64).empty());
+    const AudEvent event = begins(70);
+    aud_graph_send_event(s.f.graph, s.node, &event, nullptr, 0);
+    g_records.clear();
+    AUD_CHECK(handedOut(s.f, {}, 64) == Words({on(70)}));
+    AUD_CHECK(g_records.size() == 2);
+    s.reset(kind);
+    g_records.clear();
+    AUD_CHECK(handedOut(s.f, {}, 64).empty());
+    AUD_CHECK(handedOut(s.f, {}, 64) == Words({off(70)}));
+    for (int i = 0; i < 8; ++i) AUD_CHECK(handedOut(s.f, {}, 64).empty());
+    // The recorder held it twice, of the node and of the one between.
+    AUD_CHECK(s.held().count == 0);
+    AUD_CHECK(!g_records.empty() && g_records.back().word0 == off(70));
+  }
+}
+
+AUD_TEST(what_a_node_ends_itself_at_a_reset_ends_once_behind_it) {
+  for (const Reset kind : kTransportResets) {
+    ResetFixture s(soloist(true));
+    s.start();
+    s.send(s.node, {begins(70), noteOn(60)});
+    s.reset(kind);
+    // Its own one, and the one it passed on by the note off it gets.
+    AUD_CHECK(s.hear() == Words({off(70), off(60)}));
+    AUD_CHECK(s.hear(8).empty());
+    AUD_CHECK(s.held().count == 0);
+  }
+}
+
+AUD_TEST(what_a_node_plays_after_its_reset_goes_on_behind_it) {
+  for (const Reset kind : kTransportResets) {
+    for (const bool isTidy : {false, true}) {
+      ResetFixture s(soloist(isTidy));
+      s.start();
+      s.send(s.node, {begins(70), begins(71)});
+      s.reset(kind);
+      // A new note and one it forgot and strikes again, in the block of the
+      // reset.
+      Words begun = {on(72), on(70)};
+      if (isTidy) begun = {off(70), off(71), on(72), on(70)};
+      AUD_CHECK(s.send(s.node, {begins(72), begins(70)}) == begun);
+      AUD_CHECK(s.hear(8) == (isTidy ? Words() : Words({off(71)})));
+      AUD_CHECK(s.send(s.node, {ends(72), ends(70)}) ==
+                Words({off(72), off(70)}));
+      AUD_CHECK(s.held().count == 0);
+    }
+  }
+}
+
+AUD_TEST(a_note_struck_again_behind_a_reset_ends_first) {
+  ResetFixture s;
+  s.start();
+  s.send(s.node, {begins(70)});
+  s.reset(Reset::transportStop);
+  AUD_CHECK(s.hear().empty());
+  AUD_CHECK(s.send(s.node, {begins(70)}) == Words({off(70), on(70)}));
+  AUD_CHECK(s.hear(8).empty());
+  AUD_CHECK(s.send(s.node, {ends(70)}) == Words({off(70)}));
+}
+
+AUD_TEST(every_reset_ends_behind_a_node_what_came_before_it) {
+  ResetFixture s;
+  s.start();
+  // A reset with every block, and a note with every one of them.
+  for (uint32_t i = 0; i < 6; ++i) {
+    s.reset(Reset::transportSeek);
+    Words expected = {on(60 + i)};
+    if (i > 1) expected.insert(expected.begin(), off(60 + i - 2));
+    AUD_CHECK(s.send(s.node, {begins(60 + i)}) == expected);
+  }
+  AUD_CHECK(s.hear(8) == Words({off(64)}));
+  AUD_CHECK(s.held().count == 1);
+}
+
+AUD_TEST(what_others_play_goes_on_past_a_reset) {
+  for (const Reset kind : kTransportResets) {
+    for (const bool isFirst : {true, false}) {
+      ResetFixture s;
+      const int32_t other = s.front(steadySoloist());
+      s.start();
+      AUD_CHECK(s.send(s.recorder, {noteOn(50)}) == Words({on(50)}));
+      // Both play note 70.
+      s.send(isFirst ? s.node : other, {begins(70)});
+      s.send(isFirst ? other : s.node, {begins(70)});
+      s.send(s.node, {begins(71)});
+      s.send(other, {noteOn(64)});
+      s.reset(kind);
+      AUD_CHECK(s.hear(10) == Words({off(71)}));
+      // A note off goes before the controller that has the node play one.
+      AUD_CHECK(s.send(other, {ends(70), noteOff(64)}) ==
+                Words({off(64), off(70)}));
+      AUD_CHECK(s.send(s.recorder, {noteOff(50)}) == Words({off(50)}));
+      AUD_CHECK(s.held().count == 0);
+    }
+  }
+}
+
+AUD_TEST(two_that_are_reset_end_a_note_both_forgot_once) {
+  for (const Reset kind : kTransportResets) {
+    ResetFixture s;
+    const int32_t other = s.f.node(soloist(false)->type_id);
+    s.connect(other, s.recorder);
+    s.start();
+    s.send(s.node, {begins(70)});
+    s.send(other, {begins(70)});
+    s.reset(kind);
+    AUD_CHECK(s.hear(10) == Words({off(70)}));
+    AUD_CHECK(s.held().count == 0);
+  }
+}
+
+AUD_TEST(a_fixed_block_of_a_reset_node_comes_before_the_end_behind_it) {
+  for (const Reset kind : kTransportResets) {
+    for (const bool isTidy : {false, true}) {
+      // The node gets every fourth block of the graph one of its own.
+      ResetFixture s(fixedSoloist(isTidy), [](AudGraphConfig& config) {
+        config.max_frames = 4 * 256;
+      });
+      s.start();
+      AUD_CHECK(s.hear(3).empty());
+      AUD_CHECK(s.send(s.node, {begins(70)}).empty());
+      AUD_CHECK(s.hear(3) == Words({on(70)}));
+      s.reset(kind);
+      AUD_CHECK(s.hear(3).empty());
+      AUD_CHECK(s.hear() == (isTidy ? Words({off(70)}) : Words()));
+      AUD_CHECK(s.hear() == (isTidy ? Words() : Words({off(70)})));
+      AUD_CHECK(s.hear(12).empty());
+      AUD_CHECK(s.held().count == 0);
+    }
+  }
+}
+
+AUD_TEST(a_reset_that_waits_for_its_node_ends_what_it_forgets_behind_it) {
+  for (const Reset kind : kTransportResets) {
+    for (const bool isTidy : {false, true}) {
+      ResetFixture s(soloist(isTidy));
+      s.start();
+      s.send(s.node, {begins(70)});
+      s.whileParked(s.node, [&] {
+        s.reset(kind);
+        AUD_CHECK(s.hear(3).empty());
+      });
+      AUD_CHECK(s.hear() == (isTidy ? Words({off(70)}) : Words()));
+      AUD_CHECK(s.hear() == (isTidy ? Words() : Words({off(70)})));
+      AUD_CHECK(s.hear(8).empty());
+      AUD_CHECK(s.held().count == 0);
+    }
+  }
+}
+
+AUD_TEST(a_node_that_waits_gets_the_end_of_what_was_forgotten_before_it) {
+  // A node between them waits, and hands on what it gets then.
+  for (const Reset kind : kTransportResets) {
+    for (const bool isTidy : {false, true}) {
+      for (const bool beganBefore : {false, true}) {
+        ResetFixture s(steadySoloist());
+        const int32_t waits = s.node;
+        const int32_t first = s.f.node(s.registered(soloist(isTidy)));
+        s.connect(first, waits);
+        s.start();
+        if (beganBefore) {
+          AUD_CHECK(s.send(first, {begins(70)}) == Words({on(70)}));
+        }
+        s.whileParked(waits, [&] {
+          if (!beganBefore) s.send(first, {begins(70)});
+          s.send(first, {pedal(64, 127)});
+          s.reset(kind);
+          AUD_CHECK(s.hear(3).empty());
+        });
+        Words heard = {ccWord(64, 127)};
+        if (!beganBefore) heard.insert(heard.begin(), on(70));
+        if (isTidy) heard.push_back(off(70));
+        AUD_CHECK(s.hear() == heard);
+        AUD_CHECK(sorted(s.hear()) ==
+                  (isTidy ? Words({ccWord(64, 0)})
+                          : sorted({off(70), ccWord(64, 0)})));
+        AUD_CHECK(s.hear(8).empty());
+        AUD_CHECK(s.held().count == 0);
+        AUD_CHECK(aud::instanceOf(s.f.graph, waits)->heldInputs.count == 0);
+      }
+    }
+  }
+}
+
+AUD_TEST(what_a_node_plays_after_its_reset_waits_and_goes_on) {
+  for (const Reset kind : kTransportResets) {
+    for (const int blocks : {0, 1}) {
+      ResetFixture s(steadySoloist());
+      const int32_t waits = s.node;
+      const int32_t first = s.f.node(s.registered(soloist(false)));
+      s.connect(first, waits);
+      s.start();
+      s.whileParked(waits, [&] {
+        s.send(first, {begins(70), begins(71)});
+        s.reset(kind);
+        for (int i = 0; i < blocks; ++i) s.hear();
+        s.send(first, {begins(70)});
+      });
+      AUD_CHECK(s.hear(8) == Words({on(70), on(71), on(70), off(71)}));
+      AUD_CHECK(s.send(first, {ends(70)}) == Words({off(70)}));
+      AUD_CHECK(s.hear(8).empty());
+      AUD_CHECK(s.held().count == 0);
+    }
+  }
+}
+
+AUD_TEST(a_reset_lifts_the_pedals_a_node_passed_on) {
+  for (const Reset kind : kEveryReset) {
+    ResetFixture s;
+    s.start();
+    s.send(s.node, {pedal(64, 127), pedal(66, 127), pedal(64, 127, 2),
+                    pedal(67, 127), noteOn(60)});
+    s.reset(kind);
+    // One that the player lifts in the block of the reset and one that goes
+    // down there again.
+    const Words words = s.send(s.node, {pedal(66, 0), pedal(64, 90, 2)});
+    const Words played = {ccWord(66, 0), ccWord(64, 90, 2)};
+    AUD_CHECK(words.size() > 2 && words.front() == off(60));
+    AUD_CHECK(Words(words.end() - 2, words.end()) == played);
+    AUD_CHECK(s.hear() == Words({ccWord(64, 0)}));
+    AUD_CHECK(s.hear(8).empty());
+    AUD_CHECK(s.send(s.node, {pedal(64, 0, 2)}) == Words({ccWord(64, 0, 2)}));
+    AUD_CHECK(s.held().count == 0);
+  }
+}
+
+AUD_TEST(a_pedal_somebody_else_holds_stays_down_past_a_reset) {
+  for (const Reset kind : kTransportResets) {
+    ResetFixture s;
+    const int32_t other = s.front(steadySoloist());
+    s.start();
+    s.send(s.node, {pedal(64, 127), pedal(66, 127)});
+    s.send(other, {pedal(64, 127)});
+    s.send(s.recorder, {pedal(66, 127)});
+    s.reset(kind);
+    AUD_CHECK(s.hear(10).empty());
+    AUD_CHECK(s.send(other, {pedal(64, 0)}) == Words({ccWord(64, 0)}));
+    AUD_CHECK(s.send(s.recorder, {pedal(66, 0)}) == Words({ccWord(66, 0)}));
+    AUD_CHECK(s.held().count == 0);
+  }
+}
+
+AUD_TEST(a_node_that_passes_events_on_ends_its_notes_behind_it_at_a_reset) {
+  for (const Reset kind : kTransportResets) {
+    for (const uint32_t port : {0u, 1u}) {
+      ResetFixture s(passesTwice());
+      if (port == 1) {
+        s.connect(s.node, s.recorder, 1);
+        s.disconnect(s.node, 0);
+      }
+      s.start();
+      AUD_CHECK(s.send(s.node, {noteOn(60)}) == Words({on(60)}));
+      s.reset(kind);
+      AUD_CHECK(s.hear(10) == Words({off(60)}));
+      AUD_CHECK(s.held().count == 0);
+    }
+  }
+}
+
+AUD_TEST(a_node_that_goes_after_its_reset_ends_its_notes_once_behind_it) {
+  for (const Reset kind : kTransportResets) {
+    for (const int blocks : {0, 1, 2}) {
+      ResetFixture s;
+      s.start();
+      s.send(s.node, {begins(70)});
+      s.reset(kind);
+      Words ended = blocks == 0 ? Words() : s.hear(blocks);
+      s.remove(s.node);
+      const Words rest = s.hear(8);
+      ended.insert(ended.end(), rest.begin(), rest.end());
+      AUD_CHECK(ended == Words({off(70)}));
+      AUD_CHECK(s.held().count == 0);
+    }
+  }
 }
 
 // ############################################################################

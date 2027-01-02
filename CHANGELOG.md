@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.8.6 - 2027-01-02
+
+### Fixed
+
+- End what a node holds of the node before it when a stop or a seek of the
+transport resets that one and not the node itself: a note the reset node began
+itself and forgot never got a note off. The node may end it in its next process
+call, the engine ends the rest with the block after. A note or a pedal that
+something else plays into the same input goes on
+- Lift the sustain and sostenuto pedals a node passed on to another one when it
+is reset, also by a stop or a prepare of the graph: they stayed down there
+
 ## 1.8.5 - 2027-01-02
 
 ### Fixed

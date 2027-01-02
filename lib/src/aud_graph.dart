@@ -396,8 +396,8 @@ abstract interface class AudGraph implements AudGraphClient {
   bool waitTasks({Duration timeout = Duration.zero});
 
   /// Sends [request] to the transport. A stop or a seek resets the nodes that
-  /// ask for it: the notes and the pedals such a node sent out of the graph
-  /// before end, also those it forgot.
+  /// ask for it: the notes and the pedals such a node sent before, out of the
+  /// graph or to other nodes, end, also those it forgot.
   void transport(AudTransportRequest request);
 
   /// The transport as the realtime thread published it last.

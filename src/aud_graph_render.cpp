@@ -724,7 +724,8 @@ void takeOutWaitingNotes(AudGraph* graph, NodeInstance* instance, uint32_t node)
 
 // Closes the notes of a node for a stop, a prepare or a reset: its own, or
 // those a node that passes its events on handed out of the graph. What else it
-// sent out of the graph it may end in its next process call (processNode).
+// sent, out of the graph or to other nodes, it may end in its next process call
+// (processNode).
 void closeHeldNotes(AudGraph* graph, NodeInstance* instance, uint32_t node) {
   instance->rtReset = true;
   if (instance->rtParked && acceptsEvents(instance)) {
@@ -1877,10 +1878,10 @@ void endHeld(AudGraph* graph) {
   }
 }
 
-// Ends what a node holds over connections that are gone, at the start of the
-// block and as far as there is room; the rest ends with the next one. What
-// somebody else holds as well goes on, and a note that is closed already needs no
-// second note off.
+// Ends what a node holds over connections that are gone, or of a node that was
+// reset, at the start of the block and as far as there is room; the rest ends
+// with the next one. What somebody else holds as well goes on, and a note that is
+// closed already needs no second note off.
 void endGoneInputs(AudGraph* graph, NodeInstance* instance) {
   HeldInputs& held = instance->heldInputs;
   uint32_t i = 0;
@@ -2165,16 +2166,35 @@ void runMix(AudGraph* graph, const Job& job, uint32_t frames) {
   }
 }
 
-// Calls the process function of a node. After a reset, what the node sent out of
-// the graph before ends, a pedal too: the node may end it itself in this call,
-// or begin it again; what is left of it ends with the next block (endHeld). So
+// Has everything end that a node sent before its reset: out of the graph, and to
+// the nodes behind it, where it may still wait for one that is parked.
+void endSentBefore(AudGraph* graph, const NodeInstance* instance) {
+  const Program* program = graph->current;
+  const uint32_t node = instance->rtIndex;
+  const int32_t handle = instance->handle;
+  graph->held.endFrom(handle);
+  for (auto it = firstRoute(program, node, 0);
+       it != program->routes.end() && it->fromNode == node; ++it) {
+    if (it->toNode == kGraphTarget) continue;
+    program->nodes[it->toNode].instance->heldInputs.markLostFrom(handle);
+    const NodeRange& range = graph->nodeRanges[it->toNode];
+    for (uint32_t k = range.begin; k < range.end; ++k) {
+      EventOrigin& origin = graph->blockEvents[k].origin;
+      if (origin.from == handle) origin = {EventOrigin::kGone, 0};
+    }
+  }
+}
+
+// Calls the process function of a node. After a reset, what the node sent before
+// ends, a pedal too: the node may end it itself in this call, or begin it again;
+// what is left of it ends with the next block (endHeld, endGoneInputs). So
 // nothing ends twice, and a node with a fixed block or one that was parked gets
 // its call before the graph ends anything for it.
 void processNode(AudGraph* graph, NodeInstance* instance,
                  const AudProcessContext& context) {
   if (instance->rtReset) {
     instance->rtReset = false;
-    graph->held.endFrom(instance->handle);
+    endSentBefore(graph, instance);
   }
   instance->descriptor->vtable->process(instance->instance, &context);
 }
