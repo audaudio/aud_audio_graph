@@ -299,7 +299,8 @@ bool blockHasRoom(const AudGraph* graph) {
 // what runs or is late: then `rank` says so.
 bool addBlockEvent(AudGraph* graph, uint32_t node, const AudEvent& event,
                    uint32_t offset, uint64_t sequence,
-                   uint32_t rank = kRankOther, double due = 0) {
+                   uint32_t rank = kRankOther, double due = 0,
+                   const EventOrigin& origin = {}) {
   if (graph->numBlockEvents >= graph->blockEvents.size()) {
     graph->diagnostics.overflow += 1;
     graph->eventsDropped.fetch_add(1, std::memory_order_relaxed);
@@ -322,6 +323,7 @@ bool addBlockEvent(AudGraph* graph, uint32_t node, const AudEvent& event,
   entry.rank = rank;
   entry.sequence = sequence;
   entry.arrival = graph->numBlockEvents++;
+  entry.origin = origin;
   entry.event = event;
   entry.event.struct_size = sizeof(AudEvent);
   entry.event.sample_offset = offset;
@@ -363,36 +365,54 @@ bool holdsNotes(uint32_t controller) {
   return controller == 64 || controller == 66;
 }
 
-// Keeps what a connection out of the graph holds: a note from its note on to
-// its note off, a pedal while it is not up.
-void trackHeld(AudGraph* graph, const EventEdgeId& route,
-               const AudEvent& event) {
-  if (event.type != AUD_EVENT_UMP) return;
+// Whether an event begins or ends something that is held, with its key: a note
+// from its note on to its note off, a pedal while it is not up.
+bool holds(const AudEvent& event, uint32_t* key, bool* begins) {
+  if (event.type != AUD_EVENT_UMP) return false;
   const uint32_t word0 = event.words[0];
   const uint32_t word1 = event.words[1];
-  HeldEvent held;
-  held.route = route;
-  held.key = noteKey(event) & ~0xffu;  // the route has the ports
+  *key = noteKey(event);
   if (isNote(event)) {
-    if (aud_ump_is_note_on(word0, word1)) {
-      graph->held.add(held);
-    } else {
-      graph->held.remove(held);
-    }
-    return;
+    *begins = aud_ump_is_note_on(word0, word1);
+    return true;
   }
   if (!aud_ump_is_channel_voice(word0) ||
       aud_ump_status(word0) != AUD_UMP_STATUS_CONTROL_CHANGE ||
       !holdsNotes(aud_ump_note(word0))) {
-    return;
+    return false;
   }
   const bool isMidi2 =
       aud_ump_message_type(word0) == AUD_UMP_TYPE_MIDI2_CHANNEL_VOICE;
-  held.isPedal = true;
-  if ((isMidi2 ? word1 : aud_ump_midi1_data2(word0)) != 0) {
+  *key |= kPedalKey;
+  *begins = (isMidi2 ? word1 : aud_ump_midi1_data2(word0)) != 0;
+  return true;
+}
+
+// Keeps what a connection out of the graph holds.
+void trackHeld(AudGraph* graph, const EventEdgeId& route,
+               const AudEvent& event) {
+  HeldEvent held;
+  held.route = route;
+  bool begins = false;
+  if (!holds(event, &held.key, &begins)) return;
+  held.key &= ~0xffu;  // the route has the ports
+  if (begins) {
     graph->held.add(held);
   } else {
     graph->held.remove(held);
+  }
+}
+
+// Keeps what a node holds that it got over a connection, or directly.
+void trackHeldInput(NodeInstance* instance, const AudEvent& event,
+                    const EventOrigin& origin) {
+  uint32_t key = 0;
+  bool begins = false;
+  if (!holds(event, &key, &begins)) return;
+  if (begins) {
+    instance->heldInputs.begin(key, origin);
+  } else {
+    instance->heldInputs.end(key);
   }
 }
 
@@ -452,9 +472,10 @@ std::vector<EventRoute>::const_iterator firstRoute(const Program* program,
 
 // Adds an event to the table at the place its time gives it.
 void placeBlockEvent(AudGraph* graph, uint32_t node, const AudEvent& event,
-                     const Place& place, uint64_t sequence) {
+                     const Place& place, uint64_t sequence,
+                     const EventOrigin& origin = {}) {
   addBlockEvent(graph, node, event, place.offset, sequence,
-                place.isLate ? kRankLate : kRankOther, place.due);
+                place.isLate ? kRankLate : kRankOther, place.due, origin);
 }
 
 // Routes an event that leaves the graph's event output.
@@ -470,7 +491,8 @@ void routeGraphEvent(AudGraph* graph, const AudEvent& event, const Place& place,
     }
     AudEvent routed = event;
     routed.port = route.toPort;
-    placeBlockEvent(graph, route.toNode, routed, place, sequence);
+    placeBlockEvent(graph, route.toNode, routed, place, sequence,
+                    {AUD_GRAPH_NODE, route.fromPort});
   }
 }
 
@@ -516,6 +538,28 @@ AudEvent noteOffOf(uint32_t key) {
     words[0] = aud_ump_midi1_word(group, 0x80 | channel, note, 64);
   }
   return aud_event_ump(words, numWords, 0, port);
+}
+
+// The event that lifts a pedal that is held, in the kind of MIDI it came in.
+AudEvent pedalUpOf(uint32_t key) {
+  const uint32_t group = aud_ump_group(key);
+  const uint32_t channel = aud_ump_channel(key);
+  const uint32_t controller = aud_ump_note(key);
+  uint32_t words[4] = {0, 0, 0, 0};
+  uint32_t numWords = 1;
+  if (aud_ump_message_type(key) == AUD_UMP_TYPE_MIDI2_CHANNEL_VOICE) {
+    words[0] = aud_ump_midi2_word0(group, AUD_UMP_STATUS_CONTROL_CHANGE,
+                                   channel, controller, 0);
+    numWords = 2;
+  } else {
+    words[0] = aud_ump_midi1_word(group, 0xB0 | channel, controller, 0);
+  }
+  return aud_event_ump(words, numWords, 0, key & 0xff);
+}
+
+// The event that ends what is held under a key, at offset 0.
+AudEvent endOf(uint32_t key) {
+  return (key & kPedalKey) != 0 ? pedalUpOf(key) : noteOffOf(key);
 }
 
 // Closes the running notes a node got at one event input, or at all of
@@ -585,12 +629,11 @@ uint32_t lastNotesAt(const AudGraph* graph, uint32_t node, uint32_t input,
 // Closes the notes of one event input at the start of the block, those that
 // run and those the table begins there by now - postponed for a parked node,
 // or sent ahead of the call -, with one note off each. What comes later in the
-// block goes on. For an input the control side closes, one whose connection
-// went, and the release of a source in front of a parked node. The release is
-// `bounded`: of the table it ends only what waited for the node, and at a full
-// table it stops like closeNotes - a note it leaves is in the tracker or waits
-// again when the next block goes on. True once every one of the notes is
-// closed.
+// block goes on. For an input the control side closes, and the release of a
+// source in front of a parked node. The release is `bounded`: of the table it
+// ends only what waited for the node, and at a full table it stops like
+// closeNotes - a note it leaves is in the tracker or waits again when the next
+// block goes on. True once every one of the notes is closed.
 bool closeInput(AudGraph* graph, NodeInstance* instance, uint32_t input,
                 bool bounded = false) {
   const uint32_t node = instance->rtIndex;
@@ -648,6 +691,7 @@ void closePassedNotes(AudGraph* graph, NodeInstance* instance, uint32_t node) {
   passed.count = 0;
   instance->notes.count = 0;
   instance->sounding.count = 0;
+  instance->heldInputs.endNotes();
 }
 
 // Whether an instance can take events in this block.
@@ -1762,9 +1806,18 @@ void closePendingNotes(AudGraph* graph) {
   graph->held.endFrom(AUD_GRAPH_NODE);
 }
 
+// Whether the connection an event came over to a node is in a program. What came
+// over none can not lose it, and what lost it already is not lost again.
+bool isThere(const Program* program, const NodeInstance* instance,
+             const EventOrigin& origin, uint32_t port) {
+  return origin.from < 0 ||
+         program->has({origin.from, origin.port, instance->handle, port & 0xff});
+}
+
 // Hands the events postponed for parked nodes to the block, at its start,
 // before everything else there and in the order of their times, to the nodes
-// that still take events (ticket 20).
+// that still take events (ticket 20). A note whose connection went meanwhile
+// ends behind them (endDisconnected).
 void deliverDeferred(AudGraph* graph) {
   const uint32_t count = graph->numDeferred;
   graph->numDeferred = 0;
@@ -1776,8 +1829,13 @@ void deliverDeferred(AudGraph* graph) {
       releaseMessage(graph, deferred.event);
       continue;
     }
+    EventOrigin origin = deferred.origin;
+    if (!isThere(graph->current, deferred.instance, origin,
+                 deferred.event.port)) {
+      origin = {EventOrigin::kGone, 0};
+    }
     addBlockEvent(graph, deferred.instance->rtIndex, deferred.event, 0, 0,
-                  kRankWaited);
+                  kRankWaited, 0, origin);
   }
 }
 
@@ -1804,23 +1862,6 @@ void takeBackPopped(AudGraph* graph) {
   }
 }
 
-// The event that lifts a pedal that is held, in the kind of MIDI it came in.
-AudEvent pedalUpOf(uint32_t key) {
-  const uint32_t group = aud_ump_group(key);
-  const uint32_t channel = aud_ump_channel(key);
-  const uint32_t controller = aud_ump_note(key);
-  uint32_t words[4] = {0, 0, 0, 0};
-  uint32_t numWords = 1;
-  if (aud_ump_message_type(key) == AUD_UMP_TYPE_MIDI2_CHANNEL_VOICE) {
-    words[0] = aud_ump_midi2_word0(group, AUD_UMP_STATUS_CONTROL_CHANGE,
-                                   channel, controller, 0);
-    numWords = 2;
-  } else {
-    words[0] = aud_ump_midi1_word(group, 0xB0 | channel, controller, 0);
-  }
-  return aud_event_ump(words, numWords, 0, 0);
-}
-
 // Ends what left the graph over a connection that is gone or from a node that
 // was reset, at the start of the block and as far as there is room; the rest
 // ends with the next one.
@@ -1829,33 +1870,64 @@ void endHeld(AudGraph* graph) {
   for (uint32_t i = held.count; i > 0 && held.ending > 0; --i) {
     const HeldEvent& entry = held.events[i - 1];
     if (!entry.ends) continue;
-    AudEvent event =
-        entry.isPedal ? pedalUpOf(entry.key) : noteOffOf(entry.key);
+    AudEvent event = endOf(entry.key);
     event.port = entry.route.toPort;
     if (!handOut(graph, entry.route.from, event, 0)) return;
     held.removeAt(i - 1);
   }
 }
 
-// Closes the notes at the inputs that lost a connection with the program
-// adopted last, and has end what left the graph over one that went. The
-// connection is gone, so no note off comes over it any more; other connections
-// into the same input begin again with their next note on, because the tracker
-// knows the input and not who plays it. It runs behind the postponed events of
-// parked nodes, which may hold a note on that came over the connection, and
-// behind a reset, which takes that one out.
-void closeDisconnected(AudGraph* graph) {
+// Ends what a node holds over connections that are gone, at the start of the
+// block and as far as there is room; the rest ends with the next one. What
+// somebody else holds as well goes on, and a note that is closed already needs no
+// second note off.
+void endGoneInputs(AudGraph* graph, NodeInstance* instance) {
+  HeldInputs& held = instance->heldInputs;
+  uint32_t i = 0;
+  while (held.gone > 0) {
+    const HeldInput entry = held.events[i];
+    if (!entry.origin.isGone()) {
+      i += 1;
+      continue;
+    }
+    const bool isPedal = (entry.key & kPedalKey) != 0;
+    if (!held.isShared(i) &&
+        (isPedal || instance->notes.contains(entry.key))) {
+      if (!blockHasRoom(graph)) return;
+      addBlockEvent(graph, instance->rtIndex, endOf(entry.key), 0, 0,
+                    kRankClosed);
+      instance->notes.remove(entry.key);
+    }
+    held.removeAt(i);
+  }
+}
+
+// Has everything end that is held over an event connection the program adopted
+// last does not have, in the nodes and outside: the connection is gone, alone or
+// with the node it came from, so nothing ends it any more. What another
+// connection holds, or what was sent to a node directly, goes on. A node that was
+// parked gets the events that waited for it first, in this block or in a later
+// one; then it is known what it holds.
+void endDisconnected(AudGraph* graph) {
   const Program* program = graph->current;
-  if (program == nullptr || program->revision == graph->closedRevision) return;
-  for (const ClosingInput& input : program->closing) {
-    if (input.revision <= graph->closedRevision) continue;
-    NodeInstance* instance = program->nodes[input.node].instance;
-    if (acceptsEvents(instance)) closeInput(graph, instance, input.port);
+  if (program == nullptr) return;
+  const bool isNew = program->revision != graph->comparedRevision;
+  graph->comparedRevision = program->revision;
+  if (isNew) {
+    graph->held.endLost(
+        [program](const EventEdgeId& route) { return program->has(route); });
   }
-  for (const EventEdgeId& route : program->closingRoutes) {
-    graph->held.endRoute(route);
+  for (const ProgramNode& node : program->nodes) {
+    NodeInstance* instance = node.instance;
+    if (!acceptsEvents(instance)) continue;
+    if (isNew) {
+      instance->heldInputs.markLost(
+          [program, instance](const EventOrigin& origin, uint32_t port) {
+            return isThere(program, instance, origin, port);
+          });
+    }
+    if (!instance->rtParked) endGoneInputs(graph, instance);
   }
-  graph->closedRevision = program->revision;
 }
 
 // Places the popped events and applies the cancellations and the closings of
@@ -1920,7 +1992,8 @@ uint32_t gatherEvents(AudGraph* graph, uint32_t node) {
   const NodeRange& range = graph->nodeRanges[node];
   uint32_t count = 0;
   for (uint32_t k = range.begin; k < range.end; ++k) {
-    graph->nodeEvents[count++] = graph->blockEvents[k].event;
+    graph->nodeEvents[count] = graph->blockEvents[k].event;
+    graph->nodeOrigins[count++] = graph->blockEvents[k].origin;
   }
   uint32_t index = range.emittedHead;
   while (index != UINT32_MAX) {
@@ -1929,21 +2002,25 @@ uint32_t gatherEvents(AudGraph* graph, uint32_t node) {
     while (position > 0 &&
            graph->nodeEvents[position - 1].sample_offset > event.sample_offset) {
       graph->nodeEvents[position] = graph->nodeEvents[position - 1];
+      graph->nodeOrigins[position] = graph->nodeOrigins[position - 1];
       position -= 1;
     }
     graph->nodeEvents[position] = event;
+    graph->nodeOrigins[position] = graph->emitted[index].origin;
     count += 1;
     index = graph->emitted[index].next;
   }
   return count;
 }
 
-// Tracks the notes of the `count` events gathered for a node and drops the
-// note ons its tracker cannot hold; returns how many events are left.
+// Tracks the notes of the `count` events gathered for a node, and who holds
+// them, and drops the note ons its tracker cannot hold; returns how many events
+// are left.
 uint32_t trackGathered(AudGraph* graph, NodeInstance* instance, uint32_t count) {
   uint32_t kept = 0;
   for (uint32_t i = 0; i < count; ++i) {
     if (!trackNote(graph, instance, graph->nodeEvents[i])) continue;
+    trackHeldInput(instance, graph->nodeEvents[i], graph->nodeOrigins[i]);
     if (kept != i) graph->nodeEvents[kept] = graph->nodeEvents[i];
     kept += 1;
   }
@@ -2158,7 +2235,7 @@ void runWrapped(AudGraph* graph, NodeInstance* instance,
 // Keeps an event of a parked node for the next block; 0 when the buffer
 // is full and the event is dropped.
 uint32_t postpone(AudGraph* graph, NodeInstance* instance,
-                  const AudEvent& event) {
+                  const AudEvent& event, const EventOrigin& origin) {
   if (graph->numDeferred >= graph->deferred.size()) {
     graph->diagnostics.overflow += 1;
     graph->eventsDropped.fetch_add(1, std::memory_order_relaxed);
@@ -2168,6 +2245,7 @@ uint32_t postpone(AudGraph* graph, NodeInstance* instance,
   DeferredEvent& deferred = graph->deferred[graph->numDeferred++];
   deferred.instance = instance;
   deferred.event = event;
+  deferred.origin = origin;
   return 1;
 }
 
@@ -2185,7 +2263,8 @@ void skipParked(AudGraph* graph, const Job& job, uint32_t frames) {
   const uint32_t numEvents = gatherEvents(graph, job.node);
   uint32_t postponed = 0;
   for (uint32_t i = 0; i < numEvents; ++i) {
-    postponed += postpone(graph, node.instance, graph->nodeEvents[i]);
+    postponed += postpone(graph, node.instance, graph->nodeEvents[i],
+                          graph->nodeOrigins[i]);
   }
   // One diagnostic when the park begins; the blocks after it postpone the
   // same events again.
@@ -2577,6 +2656,7 @@ void emitEvent(AudGraph* graph, void* instance, const AudEvent* event) {
     emitted.event.struct_size = sizeof(AudEvent);
     emitted.event.port = route.toPort;
     emitted.event.sample_offset = offset;
+    emitted.origin = {node.instance->handle, route.fromPort};
     emitted.next = UINT32_MAX;
     NodeRange& range = graph->nodeRanges[route.toNode];
     if (range.emittedTail == UINT32_MAX) {
@@ -2826,7 +2906,7 @@ int32_t renderBlock(AudGraph* graph,
   drainCommands(graph);
   captureTransport(graph, request);
   applyTransportResets(graph);
-  closeDisconnected(graph);
+  endDisconnected(graph);
   endHeld(graph);
   deliverPopped(graph);
   popScheduled(graph);

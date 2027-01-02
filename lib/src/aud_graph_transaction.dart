@@ -174,7 +174,9 @@ class AudGraphTransaction {
     edits.add((kind: AudEditKind.connectEvents, what: connection));
   }
 
-  /// Removes an event connection.
+  /// Removes an event connection. The notes and the pedals that went over it
+  /// end with the next block; what something else plays into the same input
+  /// goes on.
   void disconnectEvents(
     AudNode from,
     AudNode to, {
@@ -196,8 +198,9 @@ class AudGraphTransaction {
   }
 
   /// Removes [node] with its connections; the instance retires at the
-  /// commit and is freed once its fade or tail has passed. Notes and pedals
-  /// that left the graph through it end with the next block.
+  /// commit and is freed once its fade or tail has passed. The notes and the
+  /// pedals it played, into the nodes behind it or out of the graph, end with
+  /// the next block, also those it began itself.
   void remove(AudNode node) {
     AudGraphException.check(_edits.remove(node.handle), 'remove ${node.name}');
     removed.add(node);
