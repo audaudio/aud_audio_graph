@@ -196,7 +196,8 @@ class AudGraphTransaction {
   }
 
   /// Removes [node] with its connections; the instance retires at the
-  /// commit and is freed once its fade or tail has passed.
+  /// commit and is freed once its fade or tail has passed. Notes and pedals
+  /// that left the graph through it end with the next block.
   void remove(AudNode node) {
     AudGraphException.check(_edits.remove(node.handle), 'remove ${node.name}');
     removed.add(node);

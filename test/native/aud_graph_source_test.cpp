@@ -692,7 +692,8 @@ AUD_TEST(retiring_emitters_keep_their_routes_to_living_nodes) {
   AUD_CHECK(g_records.size() == 1);
   f.takeAll();
   // The emitter retires: the note off it forwards while it closes its
-  // notes arrives at the recorder and at the graph's event input.
+  // notes arrives at the recorder; at the graph's event input the note ends
+  // once too.
   f.commit([&] { aud_graph_remove_node(f.graph, emitter); });
   f.render(256);
   AUD_CHECK(g_records.size() == 2);

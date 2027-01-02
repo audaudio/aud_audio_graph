@@ -5,8 +5,9 @@
 // found in the LICENSE file in the root of this package.
 
 // The native tests of what the graph holds outside: the notes and the pedals
-// that left it over a connection end when that connection goes, each once and
-// only those, whoever takes the events and however little room there is.
+// that left it over a connection end when that connection goes, alone or with
+// the node it came from, each once and only those, whoever takes the events and
+// however little room there is.
 
 #include <algorithm>
 #include <atomic>
@@ -82,6 +83,12 @@ struct OutputsFixture {
     });
   }
 
+  void remove(int32_t node) {
+    f.commit([&] {
+      AUD_CHECK(aud_graph_remove_node(f.graph, node) == AUD_OK);
+    });
+  }
+
   // An emitter the graph plays, which plays out of the graph.
   int32_t emitter() {
     const int32_t node = f.node("aud.test.emitter");
@@ -93,6 +100,16 @@ struct OutputsFixture {
   Words play(const std::vector<AudEvent>& events = {},
              uint32_t capacity = 512) {
     return handedOut(f, events, capacity);
+  }
+
+  // Plays nothing for some blocks and takes what leaves in all of them.
+  Words playBlocks(int blocks) {
+    Words all;
+    for (int i = 0; i < blocks; ++i) {
+      const Words words = play();
+      all.insert(all.end(), words.begin(), words.end());
+    }
+    return all;
   }
 };
 
@@ -127,6 +144,27 @@ const AudNodeDescriptor* beginner() {
       });
   static const AudNodeDescriptor descriptor =
       emitterWith("aud.test.beginner", &vtable);
+  return &descriptor;
+}
+
+// Plays note 72 on and off with every block, and for a tail of a tenth of a
+// second.
+constexpr uint32_t kPlayerTail = 4800;
+const AudNodeDescriptor* player() {
+  static const AudNodeVTable vtable = [] {
+    AudNodeVTable v =
+        processedBy([](void* instance, const AudProcessContext* context) {
+          const bool begins = context->sample_position / 256 % 2 == 0;
+          emit(instance, begins ? noteOn(72) : noteOff(72), 0);
+        });
+    v.get_tail = [](void*) { return kPlayerTail; };
+    return v;
+  }();
+  static const AudNodeDescriptor descriptor = [] {
+    AudNodeDescriptor d = emitterWith("aud.test.player", &vtable);
+    d.capabilities |= AUD_NODE_CAP_TAIL;
+    return d;
+  }();
   return &descriptor;
 }
 
@@ -300,19 +338,22 @@ AUD_TEST(what_finds_no_room_outside_ends_with_the_next_block) {
 }
 
 AUD_TEST(what_finds_no_room_outside_outlives_the_node_that_sent_it) {
-  OutputsFixture s;
-  const int32_t node = s.emitter();
-  aud_graph_start(s.f.graph);
-  s.play({noteOn(60), noteOn(61), noteOn(62), noteOn(63)});
-  s.disconnect(node, kGraph);
-  s.f.commit([&] { aud_graph_remove_node(s.f.graph, node); });
-  Words ended;
-  for (int i = 0; i < 6; ++i) {
-    const Words words = s.play({}, 1);
-    ended.insert(ended.end(), words.begin(), words.end());
+  for (const bool isDisconnected : {true, false}) {
+    OutputsFixture s;
+    const int32_t node = s.emitter();
+    aud_graph_start(s.f.graph);
+    s.play({noteOn(60), noteOn(61), noteOn(62), noteOn(63)});
+    if (isDisconnected) s.disconnect(node, kGraph);
+    s.remove(node);
+    Words ended;
+    for (int i = 0; i < 6; ++i) {
+      const Words words = s.play({}, 1);
+      ended.insert(ended.end(), words.begin(), words.end());
+    }
+    AUD_CHECK(s.f.countNotifications(AUD_NOTIFY_NODE_DONE) == 1);
+    AUD_CHECK(sorted(ended) == Words({off(60), off(61), off(62), off(63)}));
+    AUD_CHECK(s.f.stats().events_dropped == 0);
   }
-  AUD_CHECK(s.f.countNotifications(AUD_NOTIFY_NODE_DONE) == 1);
-  AUD_CHECK(sorted(ended) == Words({off(60), off(61), off(62), off(63)}));
 }
 
 AUD_TEST(a_note_that_begins_again_while_its_end_waits_goes_on) {
@@ -428,6 +469,95 @@ AUD_TEST(notes_beyond_what_the_graph_can_hold_leave_all_the_same) {
   AUD_CHECK(s.play().size() == aud::HeldEvents::kCapacity - 1);
 }
 
+AUD_TEST(a_removed_node_ends_the_note_it_began_itself) {
+  OutputsFixture s;
+  const int32_t node = s.f.node(s.registered(beginner()));
+  s.connect(node, kGraph);
+  aud_graph_start(s.f.graph);
+  AUD_CHECK(s.play() == Words({on(70)}));
+  s.remove(node);
+  AUD_CHECK(s.play() == Words({off(70)}));
+  AUD_CHECK(s.playBlocks(8).empty());
+  AUD_CHECK(s.f.graph->held.count == 0);
+}
+
+AUD_TEST(a_removed_node_ends_what_it_passed_on_once) {
+  OutputsFixture s;
+  const int32_t node = s.emitter();
+  aud_graph_start(s.f.graph);
+  s.play({pedal(64, 127), pedal(66, 127), pedal(67, 127), noteOn(60)});
+  s.remove(node);
+  // The node gets the note off of its note too and hands it on to nobody.
+  AUD_CHECK(sorted(s.play()) ==
+            sorted({off(60), ccWord(64, 0), ccWord(66, 0)}));
+  AUD_CHECK(s.playBlocks(8).empty());
+  AUD_CHECK(s.f.graph->held.count == 0);
+}
+
+AUD_TEST(a_removed_node_ends_only_what_left_through_it) {
+  OutputsFixture s;
+  s.connect(kGraph, kGraph);
+  const int32_t stays = s.emitter();
+  const int32_t goes = s.f.node(s.registered(doubler()));
+  s.connect(kGraph, goes);
+  s.connect(goes, kGraph, 0);
+  s.connect(goes, kGraph, 1);
+  aud_graph_start(s.f.graph);
+  AUD_CHECK(s.play({noteOn(60)}) == Words(4, on(60)));
+  s.remove(goes);
+  AUD_CHECK(s.play() == Words(2, off(60)));
+  AUD_CHECK(s.playBlocks(8).empty());
+  AUD_CHECK(s.play({noteOff(60)}) == Words(2, off(60)));
+  s.remove(stays);
+  AUD_CHECK(s.playBlocks(8).empty());
+}
+
+AUD_TEST(a_removed_node_plays_its_tail_inside_the_graph_only) {
+  OutputsFixture s;
+  const int32_t node = s.f.node(s.registered(player()));
+  const int32_t recorder = s.f.node("aud.test.recorder");
+  s.connect(node, kGraph);
+  s.connect(node, recorder);
+  aud_graph_start(s.f.graph);
+  AUD_CHECK(s.play() == Words({on(72)}));
+  s.remove(node);
+  // The note ends at once and not with the tail, and none begins after it.
+  AUD_CHECK(s.play() == Words({off(72)}));
+  AUD_CHECK(s.f.countNotifications(AUD_NOTIFY_NODE_DONE) == 0);
+  const size_t heard = g_records.size();
+  AUD_CHECK(s.playBlocks(kPlayerTail / 256 + 1).empty());
+  AUD_CHECK(s.f.countNotifications(AUD_NOTIFY_NODE_DONE) == 1);
+  // A node that stays hears the whole tail, as before.
+  AUD_CHECK(g_records.size() > heard + 10);
+}
+
+AUD_TEST(a_node_whose_removal_is_taken_back_goes_on) {
+  OutputsFixture s;
+  const int32_t node = s.emitter();
+  const int32_t second = s.emitter();
+  aud_graph_start(s.f.graph);
+  s.disconnect(kGraph, second);
+  s.play({noteOn(60), pedal(64, 127)});
+  aud_graph_begin(s.f.graph);
+  aud_graph_remove_node(s.f.graph, node);
+  aud_graph_rollback(s.f.graph);
+  s.f.commit([] {});
+  AUD_CHECK(s.playBlocks(3).empty());
+  // Nor does a commit end anything that fails.
+  const int32_t third = s.emitter();
+  const int32_t failed = s.f.commit([&] {
+    aud_graph_remove_node(s.f.graph, node);
+    aud_graph_connect_events(s.f.graph, second, 0, third, 0);
+    aud_graph_connect_events(s.f.graph, third, 0, second, 0);
+  });
+  AUD_CHECK(failed == AUD_ERROR_CYCLE);
+  aud_graph_rollback(s.f.graph);
+  AUD_CHECK(s.playBlocks(3).empty());
+  s.remove(third);
+  AUD_CHECK(s.play({noteOff(60), pedal(64, 0)}) ==
+            Words({off(60), ccWord(64, 0)}));
+}
+
 AUD_TEST(a_node_that_is_gone_leaves_no_entry_behind) {
   OutputsFixture s;
   const int32_t node = s.f.node(s.registered(beginner()));
@@ -460,11 +590,13 @@ AUD_TEST(removed_connections_out_do_not_pile_up) {
   AUD_CHECK(s.f.graph->disconnected.empty());
 }
 
-AUD_TEST(every_note_that_left_ends_while_connections_come_and_go) {
-  // A thread plays one note after the other, the control side cuts and makes
-  // the connection meanwhile: what begins outside ends there, once.
-  OutputsFixture s;
-  const int32_t node = s.emitter();
+namespace {
+
+// A thread plays one note after the other, the control side takes the way out
+// away and makes it again meanwhile: what begins outside ends there, once.
+void playWhileTheWayOut(OutputsFixture& s, int times,
+                        const std::function<void()>& goes,
+                        const std::function<void()>& comes) {
   aud_graph_start(s.f.graph);
   std::atomic<bool> stop{false};
   std::atomic<uint32_t> blocks{0};
@@ -496,15 +628,15 @@ AUD_TEST(every_note_that_left_ends_while_connections_come_and_go) {
       std::this_thread::yield();
     }
   });
-  for (int i = 0; i < 300; ++i) {
-    s.disconnect(node, kGraph);
+  for (int i = 0; i < times; ++i) {
+    goes();
     // Some changes meet a block in between, some do not.
     const uint32_t from = blocks.load();
     while (i % 3 == 0 && blocks.load() == from) std::this_thread::yield();
-    s.connect(node, kGraph);
+    comes();
     while (i % 2 == 0 && blocks.load() < from + 3) std::this_thread::yield();
   }
-  s.disconnect(node, kGraph);
+  goes();
   stop.store(true);
   player.join();
   AudEvent out[8];
@@ -514,4 +646,21 @@ AUD_TEST(every_note_that_left_ends_while_connections_come_and_go) {
   AUD_CHECK(begun > 0 && isBalanced);
   AUD_CHECK(std::count(sounding, sounding + 128, 0) == 128);
   AUD_CHECK(s.f.graph->held.count == 0);
+}
+
+}  // namespace
+
+AUD_TEST(every_note_that_left_ends_while_connections_come_and_go) {
+  OutputsFixture s;
+  const int32_t node = s.emitter();
+  playWhileTheWayOut(
+      s, 300, [&] { s.disconnect(node, kGraph); },
+      [&] { s.connect(node, kGraph); });
+}
+
+AUD_TEST(every_note_that_left_ends_while_nodes_come_and_go) {
+  OutputsFixture s;
+  int32_t node = s.emitter();
+  playWhileTheWayOut(
+      s, 100, [&] { s.remove(node); }, [&] { node = s.emitter(); });
 }

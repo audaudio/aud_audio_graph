@@ -9,4 +9,4 @@
 // coverage:ignore-file
 
 /// The version of the `aud_audio_graph` package.
-const String audAudioGraphVersion = '1.8.2';
+const String audAudioGraphVersion = '1.8.3';

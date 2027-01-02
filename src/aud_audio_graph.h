@@ -504,7 +504,10 @@ AUD_EXPORT int32_t aud_graph_disconnect_events(AudGraph* graph, int32_t from,
 // go with it, the instance retires at the commit and is freed once its
 // fade or tail has passed (AUD_NOTIFY_NODE_DONE). A node that never
 // rendered is freed at once. The commit cancels the loads of the node
-// (ticket 25; see Loads).
+// (ticket 25; see Loads). What left the graph over its event connections ends
+// with the next block, as with aud_graph_disconnect_events, also a note the node
+// began itself; what it plays after that stays inside the graph. A node behind it
+// gets its events until it is done; a note it never ends goes on there.
 AUD_EXPORT int32_t aud_graph_remove_node(AudGraph* graph, int32_t node);
 
 // [control] Compiles the topology and publishes the program; returns the

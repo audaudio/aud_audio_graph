@@ -507,8 +507,7 @@ void collect(AudGraph* graph) {
   routes.erase(std::remove_if(routes.begin(), routes.end(),
                               [graph](const EventEdgeId& id) {
                                 return instanceOf(graph, id.from) == nullptr ||
-                                       (id.to != AUD_GRAPH_NODE &&
-                                        instanceOf(graph, id.to) == nullptr);
+                                       instanceOf(graph, id.to) == nullptr;
                               }),
                routes.end());
 }
@@ -561,15 +560,16 @@ void forgetDisconnected(AudGraph* graph) {
 }
 
 // Notes the event connections the open transaction removed, to a node that
-// stays or out of the graph. A connection that goes with its removed emitter is
+// stays or out of the graph. One to a node that goes with its removed emitter is
 // none of them: the emitter keeps the route until it is done and hands its note
-// offs on.
+// offs on. One out of the graph is: what left over it ends at once.
 void noteDisconnected(AudGraph* graph) {
   const auto& kept = graph->working.events;
   const auto& dropped = graph->workingDroppedEvents;
   for (const EventEdgeId& id : graph->topology.events) {
     if (std::find(kept.begin(), kept.end(), id) != kept.end()) continue;
-    if (std::find(dropped.begin(), dropped.end(), id) != dropped.end()) {
+    if (id.to != AUD_GRAPH_NODE &&
+        std::find(dropped.begin(), dropped.end(), id) != dropped.end()) {
       continue;
     }
     disconnectInput(graph, id);
@@ -1676,11 +1676,15 @@ AUD_EXPORT int32_t aud_graph_commit(AudGraph* graph) {
   // A retiring emitter keeps the event routes to the nodes that stay
   // which its removal dropped, as its audio edges stay, until it is done:
   // the note offs it forwards while its notes close still arrive (ticket
-  // 26). A route the transaction disconnected is gone.
+  // 26). A route the transaction disconnected is gone, and so is one out of
+  // the graph: the engine ends itself what left over it.
   std::vector<EventEdgeId> zombies;
   for (NodeInstance* instance : retiring) {
     for (const EventEdgeId& id : graph->workingDroppedEvents) {
-      if (id.from != instance->handle || id.to == instance->handle) continue;
+      if (id.from != instance->handle || id.to == instance->handle ||
+          id.to == AUD_GRAPH_NODE) {
+        continue;
+      }
       const auto& removed = graph->workingRemoved;
       if (std::find(removed.begin(), removed.end(), id.to) != removed.end()) {
         continue;

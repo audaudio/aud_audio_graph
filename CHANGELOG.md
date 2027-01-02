@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.8.3 - 2027-01-02
+
+### Fixed
+
+- End what left the graph through a node when the node is removed, by a load, an
+edit or a transaction: a note the node began itself never got a note off, and a
+sustain or sostenuto pedal it passed on stayed down. Both end with the next
+block; what the node plays during its tail no longer leaves the graph
+
 ## 1.8.2 - 2027-01-01
 
 ### Fixed

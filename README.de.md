@@ -137,7 +137,8 @@ Die Engine hinter `src/aud_audio_graph.h`, gebaut auf den Verträgen von
   sie ist vor dem nächsten Block wieder da; eine, die aus dem Graphen
   hinausführte, beendet die Noten und löst die Pedale, die über sie
   hinausgingen, und nichts, was über eine andere hinausging. Die Verbindung
-  eines entfernten Nodes bleibt, bis er seine Note-offs weitergegeben hat.
+  eines entfernten Nodes zu einem anderen bleibt, bis er seine Note-offs
+  weitergegeben hat; eine aus dem Graphen hinaus endet sofort.
 - Der Realtime-Vertrag (interop-002): eine Parameter- und eine Event-Queue
   mit festen Kapazitäten, die ablehnen statt zu verwerfen, ein Budget pro
   Block, ein zeitgeordneter Scheduler mit 10 s Vorausschau für Events in

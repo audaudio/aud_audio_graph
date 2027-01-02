@@ -2318,7 +2318,6 @@ void finishRetirement(AudGraph* graph, uint32_t frames) {
     // The fade can end before the wrapper fills its block: the messages
     // it holds never reach the node, their slots come back now.
     releaseWrapped(graph, instance);
-    graph->held.forgetEmitter(instance->handle);
     for (Edge* edge : program->edges) {
       if (touches(edge, instance)) {
         edge->inactive.store(true, std::memory_order_release);

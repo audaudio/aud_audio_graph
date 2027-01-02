@@ -692,7 +692,7 @@ class Compiler {
       if (from == nodeIndex_.end() || !instanceAt(from->second)->retired) {
         continue;
       }
-      if (id.to != AUD_GRAPH_NODE && nodeIndex_.count(id.to) == 0) continue;
+      if (nodeIndex_.count(id.to) == 0) continue;
       const auto& lost = program_->lostRoutes;
       if (std::find(lost.begin(), lost.end(), id) != lost.end()) continue;
       addRoute(id);

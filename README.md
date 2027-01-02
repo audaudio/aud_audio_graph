@@ -133,8 +133,8 @@ The engine behind `src/aud_audio_graph.h`, built on the contracts of
   connection ends the notes at the input of the node it led to, unless it is
   made again before the next block; one that led out of the graph ends the notes
   and lifts the pedals that left over it, and nothing that left over another.
-  The connection of a removed node stays until the node has handed on its note
-  offs.
+  The connection of a removed node to another node stays until the node has
+  handed on its note offs; one out of the graph ends at once.
 - The realtime contract (interop-002): a parameter queue and an event queue
   with fixed capacities that refuse instead of dropping, a per-block budget,
   a time-ordered scheduler with a 10 s lookahead for events in sample, host
